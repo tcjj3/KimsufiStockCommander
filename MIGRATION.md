@@ -1,4 +1,4 @@
-# 从旧 PowerShell watcher 到 Stock Commander
+﻿# 从旧 PowerShell watcher 到 Stock Commander
 
 旧脚本保存在 `legacy/watch-kimsufi-autoorder-P1Y.ps1`，用于对照，不由新程序自动执行。
 
@@ -207,22 +207,121 @@ availability 配置与当前 cart option 集合计算 `orderable / availability_
 
 无需迁移数据。认证逻辑没有变化；仅调整浏览器认证弹窗布局与样式。升级后建议 Ctrl+F5。
 
-## v0.20.3 -> v0.21.9
 
-无需迁移 `data/`。建议升级后浏览器执行一次 **Ctrl+F5**。
+## v0.20.3 -> v0.21.1
 
-v0.21.9 推荐使用双 Token：
+无需迁移 `data/`。
 
-- `KSC_READ_TOKEN`：长期 Read 客户端；
-- `KSC_ADMIN_TOKEN`：管理员能力；
-- `KSC_API_TOKEN`：旧单 Token 兼容回退，仍按 Admin 处理。
+旧版单 Token 配置仍兼容：如果 `KSC_READ_TOKEN` / `KSC_ADMIN_TOKEN` 都没有设置，且 `KSC_API_TOKEN` 有效，v0.21 会进入 `legacy-single` 模式，并把该 Token 视为 Admin。
 
-直接运行：
+推荐迁移到双 Token：
+
+1. 运行 `generate-api-token.ps1`；
+2. `KimsufiServer.json` 保留/加入 `readTokenEnv=KSC_READ_TOKEN` 与 `adminTokenEnv=KSC_ADMIN_TOKEN`；
+3. 重启 Commander；
+4. 远程 Tray 默认改用 `KSC_READ_TOKEN`；
+5. 浏览器 `Ctrl+F5`；
+6. 平时以 Read 登录，需要修改真实状态时按需执行单次 Admin 授权或会话提权。
+
+只配置 Read Token 也是受支持的 read-only server；不会因为缺少 Admin Token 而拒绝启动。
+如果同时配置 Read/Admin，两者必须是不同值，且每个非空 Token 至少 24 字符。
+
+
+## v0.21.0 -> v0.21.1
+
+No data migration is required.
+
+The token helper was rewritten to avoid a Windows PowerShell 5.1 parameter-binding bug that could coerce the default Role into `Both False` and fail `ValidateSet`. The helper now parses arguments manually.
+
+Recommended command:
 
 ```powershell
-powershell -File .\\generate-api-token.ps1
+powershell -File .\generate-api-token.ps1
 ```
 
-默认会生成并写入 Read + Admin 两枚用户环境变量。远程 Tray 默认使用 `KSC_READ_TOKEN`，管理员操作可临时输入 Admin Token，选择仅执行此次或提升当前 Tray 会话。
+This generates Read + Admin tokens and writes both to the current user's environment variables. Use `-NoSetUserEnvironment` to generate without persisting them.
 
-Windows PowerShell 5.1 用户应保留发行包中的原始 `.ps1` 文件编码；v0.21.9 的 PowerShell 脚本使用 UTF-8 with BOM。
+
+## v0.21.1 -> v0.21.2
+
+无需迁移 `data/` 或重新生成 Token。
+
+此版本仅把 Tray 的 Admin 操作从“Read 模式禁用”升级为 UAC 式 Step-up：
+
+- Read Tray 的 `立即轮询 / 刷新目录` 保持可点击；
+- 可选择仅执行一次，或提升当前 Tray 会话；
+- 会话 Admin Token 只存在进程内存，退出 Tray 后自动失效；
+- 提升后可通过 `降回 Read` 主动清除临时 Admin Token。
+
+远程 Tray 仍建议让 `apiTokenEnv` 指向 `KSC_READ_TOKEN`。无需把 Admin Token 长期保存到 Tray 环境变量。
+
+
+## v0.21.2 -> v0.21.4
+
+修复 Windows PowerShell 5.1 在解析 Tray Admin Step-up 对话框文案时，因中文弯引号被当作字符串定界符而产生 `UnexpectedToken` 的启动失败。
+
+不需要迁移配置或 `data/`。远程 Tray 用户只需替换 `KimsufiTray.ps1`（或直接使用 v0.21.4 Tray-only 包）。
+
+
+## v0.21.4 -> v0.21.5
+
+不需要迁移配置。仅 Tray 授权弹窗标题图标改为 Windows 原生 Shield 图标。远程 Tray 用户只需替换 `KimsufiTray.ps1`。
+
+
+## v0.21.5 -> v0.21.6
+
+不需要迁移 `data/`、Token 或 Tray 配置。
+
+该版本只重构 Tray 的运行期网络请求：从 WinForms UI 线程同步 `Invoke-RestMethod` 改为异步 `HttpClient` Task + single-flight。
+现有 `requestTimeoutSeconds` 继续生效。
+
+远程 Tray 用户可直接覆盖 `KimsufiTray.ps1` 后重新启动 Tray。
+
+
+## v0.21.6 -> v0.21.7
+
+无需迁移数据或重新生成 Token。
+
+本版本只修复 Tray 对 HTTP/网络错误的分类与提示：后端离线或超时时，Admin Step-up 会提示请求超时/无法连接，而不是错误地提示 Admin Token 无效。
+
+
+## v0.21.7 -> v0.21.8
+
+无需迁移 `data/` 或 Token。
+
+Tray 新增：
+
+- 同一 Commander 地址的单实例互斥；
+- Admin 验证 generation 去重；
+- 只有明确 HTTP 401 才会把 Admin Token 判定为无效。
+
+升级前建议完全退出旧 Tray；如果旧进程仍在运行，新 Tray 会提示已有实例而不再启动第二份。
+
+
+## v0.21.8 -> v0.21.9
+
+无需迁移配置或 Token。
+
+仅修复 Windows Tray 单实例 Named Mutex 的名称构造。v0.21.8 使用了双反斜杠
+`Local\\...`，在 Windows 上会导致 Mutex 构造器报“文件名、目录名或卷标语法不正确”。
+升级后直接替换 Tray 文件即可。
+
+
+## v0.21.9 -> v0.21.10
+
+无需迁移 data。此版本修复磁盘空间耗尽后 stock-worker 被二次日志写入异常终止的问题。存储恢复后监控会自动恢复，但自动下单总开关保持关闭，需要人工重新确认后再开启。
+
+
+## v0.21.10 -> v0.21.11
+
+无需迁移 `data/`。v0.21.11 已正式合并 datacenter 参数热修（`--datacenter` -> `-d`）。
+
+本版本针对 32 位 Python 下 `/api/state` 可能出现的 `MemoryError` 做了内存峰值与高频状态流量优化：
+
+- JSON 改为流式输出；
+- Web UI 的 3 秒轮询改用轻量 `/api/state?light=1`；
+- 历史缓存命中不再整表复制；
+- MemoryError 会解除自动下单武装并释放完整 snapshot cache；
+- 启动脚本优先选择 64 位 Python。
+
+Windows 建议安装 64 位 Python 3。升级后浏览器执行一次 Ctrl+F5。

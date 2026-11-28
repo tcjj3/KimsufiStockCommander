@@ -1,6 +1,6 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
-Kimsufi Stock Commander v0.21.9
+Kimsufi Stock Commander v0.21.11
 Windows-first local web dashboard for TheoBrigitte/kimsufi-notifier.
 
 Design goals:
@@ -18,12 +18,16 @@ from __future__ import annotations
 
 import argparse
 import csv
+import errno
+import gc
 import hashlib
 import hmac
 import json
 import io
 import math
 import statistics
+import struct
+import shutil
 import os
 import re
 import shlex
@@ -45,9 +49,10 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
-APP_VERSION = "0.21.9"
+APP_VERSION = "0.21.11"
 CATALOG_OPTION_CACHE_SCHEMA = 2
 DEFAULT_PORT = 8765
+PYTHON_BITS = struct.calcsize("P") * 8
 KNOWN_DCS = ["bhs", "fra", "gra", "hil", "lon", "par", "rbx", "sbg", "sgp", "syd", "vin", "waw", "ynm", "yyz"]
 OVH_API_BASES = {
     "ovh-eu": "https://eu.api.ovh.com/1.0",
@@ -56,7 +61,7 @@ OVH_API_BASES = {
 }
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "exe": str(Path.home() / "go" / "bin" / "kimsufi-notifier.exe"),
+    "exe": r"C:\Users\user\go\bin\kimsufi-notifier.exe",
     "endpoint": "ovh-eu",
     "country": "IE",
     "category": "kimsufi",
@@ -149,13 +154,42 @@ def durable_write_text(path: Path, text: str) -> None:
 
 def atomic_write_json(path: Path, obj: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    # Use a unique temporary path so concurrent writers can never delete or
+    # replace each other's partial file while recovering from ENOSPC.
+    tmp = path.with_name(
+        f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}"
+    )
     payload = json.dumps(obj, ensure_ascii=False, indent=2)
-    with tmp.open("w", encoding="utf-8", newline="") as f:
-        f.write(payload)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+
+def _storage_capacity_error(exc: BaseException) -> bool:
+    """Return True for disk-full/quota-full errors, including Windows variants."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    capacity_errnos = {errno.ENOSPC}
+    if hasattr(errno, "EDQUOT"):
+        capacity_errnos.add(errno.EDQUOT)
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, OSError):
+            if getattr(cur, "errno", None) in capacity_errnos:
+                return True
+            if getattr(cur, "winerror", None) in {39, 112}:  # ERROR_HANDLE_DISK_FULL / ERROR_DISK_FULL
+                return True
+        cur = cur.__cause__ or cur.__context__
+    return False
 
 
 def load_json(path: Path, default: Any) -> Any:
@@ -325,14 +359,138 @@ class Commander:
         self.last_poll_at: str | None = None
         self.last_catalog_error: str | None = None
         self.worker_thread: threading.Thread | None = None
+        self.worker_started_at: str | None = None
+        self.worker_last_heartbeat_at: str | None = None
+        self.worker_restart_count = 0
+        self.worker_last_error: str | None = None
+        self.storage_writable = True
+        self.storage_error: str | None = None
+        self.storage_degraded_at: str | None = None
+        self.storage_recovered_at: str | None = None
+        self.storage_failure_count = 0
+        self.storage_autoorder_disarmed = False
+        self.storage_last_probe_at: str | None = None
+        self.memory_degraded = False
+        self.memory_error: str | None = None
+        self.memory_degraded_at: str | None = None
+        self.memory_failure_count = 0
+        self.memory_autoorder_disarmed = False
 
-        self._reconcile_persistent_safety_state()
-        self._reconcile_budget_ledger()
-        self._bootstrap_stock_history()
-        self._append_monitor_session_start()
-        self._persist_all()
+        try:
+            self._reconcile_persistent_safety_state()
+            self._reconcile_budget_ledger()
+            self._bootstrap_stock_history()
+            self._append_monitor_session_start()
+            self._persist_all()
+        except Exception as e:
+            if _storage_capacity_error(e):
+                self._mark_storage_fault(e, "startup persistence")
+                self.log_error(f"startup persistence degraded: {e}")
+            else:
+                raise
 
     # ---------- persistence / safety ----------
+
+    def _mark_storage_fault(self, exc: BaseException, context: str) -> None:
+        detail = f"{context}: {type(exc).__name__}: {exc}"[:2000]
+        stamp = now_iso()
+        with self.state_lock:
+            first = self.storage_writable
+            self.storage_writable = False
+            self.storage_error = detail
+            self.storage_failure_count += 1
+            self.storage_last_probe_at = stamp
+            if first or not self.storage_degraded_at:
+                self.storage_degraded_at = stamp
+            if self.settings.get("autoOrderArmed"):
+                self.settings["autoOrderArmed"] = False
+                self.storage_autoorder_disarmed = True
+            self.snapshot_generation += 1
+            self.snapshot_cache_at = 0.0
+        # stderr is the only output path that remains useful when the data drive is full.
+        print(f"[storage-degraded] {detail}", file=sys.stderr, flush=True)
+
+    def _mark_memory_fault(self, exc: BaseException, context: str) -> None:
+        """Fail closed when the process cannot allocate memory.
+
+        The control plane must never become blind while live auto-order remains armed.
+        Drop the heavyweight snapshot cache first, disarm in memory immediately, then
+        make a best-effort durable write of the disarmed setting.
+        """
+        detail = f"{context}: {type(exc).__name__}: {exc}"[:2000]
+        stamp = now_iso()
+        persist_needed = False
+        with self.state_lock:
+            self.memory_degraded = True
+            self.memory_error = detail
+            self.memory_failure_count += 1
+            if not self.memory_degraded_at:
+                self.memory_degraded_at = stamp
+            if self.settings.get("autoOrderArmed"):
+                self.settings["autoOrderArmed"] = False
+                self.memory_autoorder_disarmed = True
+                persist_needed = True
+            # Releasing a cached full state is the fastest useful reclamation step.
+            self.snapshot_cache = None
+            self.snapshot_cache_at = 0.0
+            self.snapshot_cache_generation = -1
+            self.snapshot_generation += 1
+        gc.collect()
+        if persist_needed and self.storage_writable:
+            try:
+                atomic_write_json(self.settings_path, self.settings)
+            except Exception as persist_exc:
+                if _storage_capacity_error(persist_exc):
+                    self._mark_storage_fault(persist_exc, "memory-fault disarm persistence")
+        print(f"[memory-degraded] {detail}; auto-order disarmed", file=sys.stderr, flush=True)
+
+    def _handle_runtime_exception(self, exc: BaseException, context: str) -> bool:
+        if isinstance(exc, MemoryError):
+            self._mark_memory_fault(exc, context)
+            return True
+        if _storage_capacity_error(exc):
+            self._mark_storage_fault(exc, context)
+            return True
+        self.worker_last_error = f"{context}: {type(exc).__name__}: {exc}"[:2000]
+        self.log_error(f"{context}: {traceback.format_exc()}")
+        return False
+
+    def _probe_storage_recovery(self) -> bool:
+        """Probe data-dir durability and persist the fail-closed disarm before resuming."""
+        probe = self.data / ".storage-health-probe.tmp"
+        self.storage_last_probe_at = now_iso()
+        try:
+            durable_write_text(probe, "KSC storage probe\n")
+            probe.unlink(missing_ok=True)
+            # A previous ENOSPC may have happened after a checkout marker was created.
+            # Reconcile that marker into REVIEW before normal polling resumes.
+            self._reconcile_persistent_safety_state()
+            self._reconcile_budget_ledger()
+            with self.state_lock:
+                self.settings["autoOrderArmed"] = False
+            atomic_write_json(self.settings_path, self.settings)
+        except Exception as e:
+            try:
+                probe.unlink(missing_ok=True)
+            except Exception:
+                pass
+            if _storage_capacity_error(e):
+                self._mark_storage_fault(e, "storage recovery probe")
+            else:
+                self.storage_error = f"storage recovery probe: {type(e).__name__}: {e}"[:2000]
+                print(f"[storage-probe-error] {self.storage_error}", file=sys.stderr, flush=True)
+            return False
+
+        with self.state_lock:
+            self.storage_writable = True
+            self.storage_error = None
+            self.storage_recovered_at = now_iso()
+            self.snapshot_generation += 1
+            self.snapshot_cache_at = 0.0
+        self.force_poll_event.set()
+        self.catalog_refresh_event.set()
+        print("[storage-recovered] data directory is writable again; auto-order remains disarmed", file=sys.stderr, flush=True)
+        return True
 
     def _target_key(self, plan: str, memory: str, storage: str) -> str:
         return f"{plan}|{memory}|{storage}"
@@ -566,7 +724,9 @@ class Commander:
             return []
         with self.stock_history_lock:
             if self._stock_history_cache_key == key:
-                return [dict(x) for x in self._stock_history_cache]
+                # Records are treated as immutable by analytics/replay builders. Returning
+                # the cache directly avoids duplicating a potentially large history list.
+                return self._stock_history_cache
             out: list[dict[str, Any]] = []
             try:
                 with self.stock_history_path.open("r", encoding="utf-8") as f:
@@ -587,7 +747,7 @@ class Commander:
             out.sort(key=lambda x: _safe_event_epoch(x.get("time")))
             self._stock_history_cache_key = key
             self._stock_history_cache = out
-            return [dict(x) for x in out]
+            return self._stock_history_cache
 
     def _analytics_target_label(self, target_id: str) -> str:
         with self.state_lock:
@@ -998,6 +1158,7 @@ class Commander:
             used = 0.0
             purchases_this_phase = 0
             captured_this_phase = 0
+
             i = 0
             while i < len(opportunities):
                 hit_time = opportunities[i][0]
@@ -1644,8 +1805,14 @@ class Commander:
             self.log_error(f"telegram notification: {safe_error}")
 
     def log_error(self, msg: str) -> None:
-        with self.error_path.open("a", encoding="utf-8") as f:
-            f.write(f"{now_iso()}\t{msg}\n")
+        # Logging must never become the second exception that kills stock-worker.
+        try:
+            with self.error_path.open("a", encoding="utf-8") as f:
+                f.write(f"{now_iso()}\t{msg}\n")
+        except Exception as e:
+            if _storage_capacity_error(e):
+                self._mark_storage_fault(e, "errors.log write")
+            print(f"[KSC log fallback] {now_iso()} {msg}", file=sys.stderr, flush=True)
 
     # ---------- CLI ----------
 
@@ -1996,7 +2163,8 @@ class Commander:
             "--country", str(self.settings["country"]),
         ]
         r = self.run_cli(args)
-        if r.code == 0:            mem = resolve_full_option(r.output, "memory", memory, plan) if memory else ""
+        if r.code == 0:
+            mem = resolve_full_option(r.output, "memory", memory, plan) if memory else ""
             sto = resolve_full_option(r.output, "storage", storage, plan) if storage else ""
             with self.state_lock:
                 if memory and mem:
@@ -2995,7 +3163,8 @@ class Commander:
             if row.get("status") == "available":
                 state = "available"
                 for dc in row.get("datacenters", []):
-                    if dc not in available_dcs:                        available_dcs.append(dc)
+                    if dc not in available_dcs:
+                        available_dcs.append(dc)
 
         chosen_dc, reason = self.choose_datacenter(available_dcs)
         with self.state_lock:
@@ -3093,6 +3262,8 @@ class Commander:
             return allowed, dict(t)
 
     def maybe_order(self, target_id: str, datacenter: str) -> None:
+        if not self.storage_writable:
+            return
         with self.state_lock:
             t = dict(self.targets.get(target_id) or {})
             armed = bool(self.settings.get("autoOrderArmed"))
@@ -3270,7 +3441,7 @@ class Commander:
             "--plan-code", t["planCode"],
             "--endpoint", str(self.settings["endpoint"]),
             "--country", str(self.settings["country"]),
-            "--datacenter", datacenter,
+            "-d", datacenter,
             "--quantity", "1",
             "--price-duration", price_duration,
             "--price-mode", price_mode,
@@ -3397,6 +3568,8 @@ class Commander:
     # ---------- settings / runtime ----------
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        if bool(patch.get("autoOrderArmed")) and not self.storage_writable:
+            raise ValueError("存储当前不可写；为避免无法持久化订单安全状态，自动下单总开关保持关闭。")
         allowed_top = {
             "exe", "endpoint", "country", "category", "pollIntervalSeconds",
             "catalogRefreshSeconds", "catalogWorkers", "autoOrderArmed",
@@ -3488,6 +3661,26 @@ class Commander:
                 "lastPollAt": self.last_poll_at,
                 "startedAt": self.started_at,
                 "notificationLastError": self.notification_last_error,
+                "workerAlive": bool(self.worker_thread and self.worker_thread.is_alive()),
+                "workerStartedAt": self.worker_started_at,
+                "workerLastHeartbeatAt": self.worker_last_heartbeat_at,
+                "workerRestartCount": int(self.worker_restart_count),
+                "workerLastError": self.worker_last_error,
+                "storageWritable": bool(self.storage_writable),
+                "storageError": self.storage_error,
+                "storageDegradedAt": self.storage_degraded_at,
+                "storageRecoveredAt": self.storage_recovered_at,
+                "storageFailureCount": int(self.storage_failure_count),
+                "storageAutoOrderDisarmed": bool(self.storage_autoorder_disarmed),
+                "storageLastProbeAt": self.storage_last_probe_at,
+                "pythonBits": int(PYTHON_BITS),
+                "memoryDegraded": bool(self.memory_degraded),
+                "memoryError": self.memory_error,
+                "memoryDegradedAt": self.memory_degraded_at,
+                "memoryFailureCount": int(self.memory_failure_count),
+                "memoryAutoOrderDisarmed": bool(self.memory_autoorder_disarmed),
+                "stockHistoryFileBytes": self.stock_history_path.stat().st_size if self.stock_history_path.exists() else 0,
+                "stockHistoryCacheEntries": len(self._stock_history_cache),
             }
 
         dcs = sorted(set(KNOWN_DCS + [dc for row in catalog for dc in row.get("datacenters", [])]))
@@ -3586,6 +3779,66 @@ class Commander:
             if self.snapshot_build_lock.locked():
                 self.snapshot_build_lock.release()
 
+    def light_snapshot(self) -> dict[str, Any]:
+        """Small high-frequency state view; heavy catalog/pricing data stays client-side.
+
+        The Web UI polls this every few seconds and only requests a full snapshot on
+        startup or when catalog/pricing-affecting operations explicitly require it.
+        """
+        ok, missing = self.auth_ready()
+        with self.state_lock:
+            settings = json.loads(json.dumps(self.settings))
+            targets = {k: dict(v) for k, v in self.targets.items()}
+            notifications = list(reversed([dict(x) for x in self.notification_history[-50:]]))
+            runtime = {
+                "catalogRefreshing": self.catalog_refreshing,
+                "catalogUpdatedAt": self.catalog_updated_at,
+                "catalogError": self.last_catalog_error,
+                "lastPollAt": self.last_poll_at,
+                "startedAt": self.started_at,
+                "notificationLastError": self.notification_last_error,
+                "workerAlive": bool(self.worker_thread and self.worker_thread.is_alive()),
+                "workerStartedAt": self.worker_started_at,
+                "workerLastHeartbeatAt": self.worker_last_heartbeat_at,
+                "workerRestartCount": int(self.worker_restart_count),
+                "workerLastError": self.worker_last_error,
+                "storageWritable": bool(self.storage_writable),
+                "storageError": self.storage_error,
+                "storageDegradedAt": self.storage_degraded_at,
+                "storageRecoveredAt": self.storage_recovered_at,
+                "storageFailureCount": int(self.storage_failure_count),
+                "storageAutoOrderDisarmed": bool(self.storage_autoorder_disarmed),
+                "storageLastProbeAt": self.storage_last_probe_at,
+                "pythonBits": int(PYTHON_BITS),
+                "memoryDegraded": bool(self.memory_degraded),
+                "memoryError": self.memory_error,
+                "memoryDegradedAt": self.memory_degraded_at,
+                "memoryFailureCount": int(self.memory_failure_count),
+                "memoryAutoOrderDisarmed": bool(self.memory_autoorder_disarmed),
+                "stockHistoryFileBytes": self.stock_history_path.stat().st_size if self.stock_history_path.exists() else 0,
+                "stockHistoryCacheEntries": len(self._stock_history_cache),
+                "snapshotBuildMs": self.snapshot_last_build_ms,
+                "snapshotBuilding": bool(self.snapshot_building),
+                "snapshotAgeMs": (round(max(0.0, (time.monotonic() - self.snapshot_cache_at) * 1000.0), 1)
+                                  if self.snapshot_cache is not None and self.snapshot_cache_at > 0 else None),
+                "cliFound": self.cli_exists(),
+                "authReady": ok,
+                "missingCredentials": missing,
+                "knownDatacenters": sorted(set(KNOWN_DCS + [dc for row in self.catalog for dc in row.get("datacenters", [])])),
+                "telegramTokenReady": bool(os.environ.get(str(settings.get("notifications", {}).get("telegramTokenEnv", "KSC_TELEGRAM_BOT_TOKEN")))),
+            }
+        return {
+            "version": APP_VERSION,
+            "stateRevision": int(self.snapshot_generation),
+            "demo": self.demo,
+            "light": True,
+            "settings": settings,
+            "targets": targets,
+            "budget": self.budget_summary(),
+            "notifications": notifications,
+            "runtime": runtime,
+        }
+
     def health_status(self) -> dict[str, Any]:
         age_ms = None
         if self.snapshot_cache is not None and self.snapshot_cache_at > 0:
@@ -3598,19 +3851,59 @@ class Commander:
             "snapshotLastBuildMs": self.snapshot_last_build_ms,
             "stateRevision": int(self.snapshot_generation),
             "snapshotRevision": int(self.snapshot_cache_generation),
+            "workerAlive": bool(self.worker_thread and self.worker_thread.is_alive()),
+            "workerStartedAt": self.worker_started_at,
+            "workerLastHeartbeatAt": self.worker_last_heartbeat_at,
+            "workerRestartCount": int(self.worker_restart_count),
+            "workerLastError": self.worker_last_error,
+            "storageWritable": bool(self.storage_writable),
+            "storageError": self.storage_error,
+            "storageDegradedAt": self.storage_degraded_at,
+            "storageRecoveredAt": self.storage_recovered_at,
+            "storageFailureCount": int(self.storage_failure_count),
+            "storageAutoOrderDisarmed": bool(self.storage_autoorder_disarmed),
+            "storageLastProbeAt": self.storage_last_probe_at,
+            "pythonBits": int(PYTHON_BITS),
+            "memoryDegraded": bool(self.memory_degraded),
+            "memoryError": self.memory_error,
+            "memoryDegradedAt": self.memory_degraded_at,
+            "memoryFailureCount": int(self.memory_failure_count),
+            "memoryAutoOrderDisarmed": bool(self.memory_autoorder_disarmed),
+            "stockHistoryFileBytes": self.stock_history_path.stat().st_size if self.stock_history_path.exists() else 0,
+            "stockHistoryCacheEntries": len(self._stock_history_cache),
         }
 
     def start_worker(self) -> None:
         if self.worker_thread and self.worker_thread.is_alive():
             return
-        self.worker_thread = threading.Thread(target=self._worker_loop, name="stock-worker", daemon=True)
+        self.worker_thread = threading.Thread(target=self._worker_supervisor_loop, name="stock-worker", daemon=True)
         self.worker_thread.start()
+
+    def _worker_supervisor_loop(self) -> None:
+        self.worker_started_at = now_iso()
+        while not self.stop_event.is_set():
+            try:
+                self._worker_loop()
+                if self.stop_event.is_set():
+                    break
+                raise RuntimeError("stock worker loop returned unexpectedly")
+            except Exception as e:
+                self.worker_restart_count += 1
+                self._handle_runtime_exception(e, "stock-worker supervisor")
+                self.stop_event.wait(2.0 if not self.storage_writable else 1.0)
 
     def _worker_loop(self) -> None:
         next_catalog = 0.0
         next_poll = 0.0
         last_heartbeat = time.monotonic()
         while not self.stop_event.is_set():
+            self.worker_last_heartbeat_at = now_iso()
+            if not self.storage_writable:
+                if not self._probe_storage_recovery():
+                    self.stop_event.wait(2.0)
+                    continue
+                next_catalog = 0.0
+                next_poll = 0.0
             now = time.monotonic()
             if self.catalog_refresh_event.is_set() or now >= next_catalog or not self.catalog:
                 self.catalog_refresh_event.clear()
@@ -3635,9 +3928,12 @@ class Commander:
                         break
                     try:
                         self.poll_target(tid)
-                    except Exception:
-                        self.log_error(f"poll target {tid}: {traceback.format_exc()}")
-                self.last_poll_at = now_iso()
+                    except Exception as e:
+                        self._handle_runtime_exception(e, f"poll target {tid}")
+                        if not self.storage_writable:
+                            break
+                if self.storage_writable:
+                    self.last_poll_at = now_iso()
                 next_poll = time.monotonic() + int(self.settings.get("pollIntervalSeconds", 30))
 
             heartbeat_hours = float(self.settings.get("notifications", {}).get("heartbeatHours", 6) or 0)
@@ -3994,7 +4290,8 @@ def choose_replay_interval(
             "targetCaptureRatePercent": None,
         }
     best = max(float(r.get("nominalCaptureRatePercent", 0) or 0) for r in allowed)
-    threshold = best * max(0.0, min(1.0, float(retain_percent) / 100.0))    candidates = [r for r in allowed if float(r.get("nominalCaptureRatePercent", 0) or 0) + 1e-9 >= threshold]
+    threshold = best * max(0.0, min(1.0, float(retain_percent) / 100.0))
+    candidates = [r for r in allowed if float(r.get("nominalCaptureRatePercent", 0) or 0) + 1e-9 >= threshold]
     chosen = max(candidates, key=lambda r: int(r.get("intervalSeconds", 0))) if candidates else max(allowed, key=lambda r: float(r.get("nominalCaptureRatePercent", 0) or 0))
     return {
         "intervalSeconds": int(chosen.get("intervalSeconds")),
@@ -4915,15 +5212,44 @@ class Handler(BaseHTTPRequestHandler):
         return ""
 
     def _send_json(self, obj: Any, status: int = 200) -> None:
-        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        """Stream JSON instead of materializing both a giant str and bytes object.
+
+        BaseHTTPRequestHandler speaks HTTP/1.0 by default, so closing the connection
+        cleanly delimits a response without Content-Length. This keeps peak memory
+        bounded by encoder chunks instead of roughly duplicating the whole payload.
+        """
+        encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for chunk in encoder.iterencode(obj):
+                self.wfile.write(chunk.encode("utf-8"))
+            self.close_connection = True
+        except MemoryError as e:
+            self.commander._mark_memory_fault(e, "HTTP JSON streaming")
+            self.close_connection = True
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def _send_memory_pressure(self, context: str) -> None:
+        # Use a literal payload so the error path itself does not call json.dumps.
+        data = b'{"error":"memory_pressure","message":"server memory exhausted; auto-order has been disarmed"}'
+        try:
+            self.send_response(HTTPStatus.SERVICE_UNAVAILABLE)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except Exception:
+            pass
+        self.close_connection = True
 
     def _send_text(self, text: str, content_type: str = "text/plain; charset=utf-8", filename: str | None = None) -> None:
         data = text.encode("utf-8-sig" if "csv" in content_type else "utf-8")
@@ -4994,6 +5320,7 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 self._send_json(health)
             return
+
         if p.path == "/api/auth/check":
             role = self._require_authenticated()
             if not role:
@@ -5022,7 +5349,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         if p.path == "/api/state":
-            self._send_json(self.commander.snapshot())
+            try:
+                qs = parse_qs(p.query or "")
+                light = str((qs.get("light") or [""])[0]).lower() in {"1", "true", "yes"}
+                self._send_json(self.commander.light_snapshot() if light else self.commander.snapshot())
+            except MemoryError as e:
+                self.commander._mark_memory_fault(e, "HTTP /api/state")
+                gc.collect()
+                self._send_memory_pressure("/api/state")
             return
         if p.path == "/api/notifications":
             self._send_json({"notifications": list(reversed(self.commander.notification_history[-50:]))})
@@ -5125,9 +5459,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "not found"}, 404)
         except (ValueError, KeyError) as e:
             self._send_json({"error": str(e)}, 400)
-        except Exception:
-            self.commander.log_error(f"HTTP {p.path}: {traceback.format_exc()}")
-            self._send_json({"error": "internal error; see data/errors.log"}, 500)
+        except Exception as e:
+            if _storage_capacity_error(e):
+                self.commander._mark_storage_fault(e, f"HTTP {p.path}")
+                self._send_json({
+                    "error": "storage_unavailable",
+                    "message": "data storage is full/unwritable; auto-order has been disarmed",
+                }, 507)
+            else:
+                self.commander.log_error(f"HTTP {p.path}: {traceback.format_exc()}")
+                self._send_json({"error": "internal error; see data/errors.log"}, 500)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -5166,6 +5507,12 @@ def _server_security_config(root: Path) -> dict[str, Any]:
 
 def main() -> int:
     args = build_arg_parser().parse_args()
+    if os.name == "nt" and PYTHON_BITS < 64:
+        print(
+            "WARNING: 32-bit Python detected. Kimsufi Stock Commander strongly recommends 64-bit Python; "
+            "large catalog/history snapshots can exhaust a 32-bit process address space.",
+            file=sys.stderr,
+        )
     root = Path(__file__).resolve().parent
     security = _server_security_config(root)
     auth_enabled = bool(security.get("authEnabled"))

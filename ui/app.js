@@ -594,6 +594,9 @@ function renderStatus(){
     `<div class="badge ${rt.catalogRefreshing?'warn':'good'}">目录 ${rt.catalogRefreshing?'刷新中':'已缓存'}</div>`,
     `<div class="badge">目录时间 ${esc(fmtTime(rt.catalogUpdatedAt))}</div>`,
     `<div class="badge">最近轮询 ${esc(fmtTime(rt.lastPollAt))}</div>`,
+    `<div class="badge ${rt.workerAlive?'good':'bad'}">Worker ${rt.workerAlive?'✓':'已停止'}</div>`,
+    `<div class="badge ${rt.storageWritable?'good':'bad'}" title="${esc(rt.storageError||'')}">存储 ${rt.storageWritable?'✓':'不可写 · 自动下单已解除武装'}</div>`,
+    `<div class="badge ${rt.memoryDegraded?'bad':(rt.pythonBits===32?'warn':'good')}" title="${esc(rt.memoryError||'')}">内存 ${rt.memoryDegraded?'压力故障 · 自动下单已解除武装':(rt.pythonBits===32?'32-bit Python ⚠':'✓')}</div>`,
     autoPay?`<div class="badge ${finiteBudgetSafe?'good':'bad'}">AutoPay 预算 ${finiteBudgetSafe?'✓':'未设置有限总预算'}</div>`:'',
     s.notifications?.telegramEnabled?`<div class="badge ${rt.telegramTokenReady?'good':'warn'}">Telegram Token ${rt.telegramTokenReady?'✓':'未提供'}</div>`:'',
     rt.notificationLastError?`<div class="badge bad">通知错误：${esc(rt.notificationLastError)}</div>`:'',
@@ -789,7 +792,7 @@ async function saveAdvanced(){
   try{
     const result=await api('/api/target','POST',{planCode:t.planCode,name:t.name,memory:t.memory,storage:t.storage,price:t.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty:t.desiredQty,...patch});
     if(result?.target)state.data.targets[id]=result.target;
-    $('#advancedDialog').close(); await refreshState(false); toast('高级设置已保存');
+    $('#advancedDialog').close(); await refreshState(true); toast('高级设置已保存');
   }catch(e){clearTargetPending(id);toast(e.message);await refreshState(false)}
 }
 function renderPrediction(){
@@ -997,7 +1000,8 @@ async function runOptimizer(){
     prioritySearch:$('#optimizerPrioritySearch').value,
     retainPercent:Math.max(50,Math.min(100,n($('#optimizerRetain').value,95))),
     maxCandidates:Math.max(50,Math.min(20000,Math.floor(n($('#optimizerMaxCandidates').value,5000))))
-  };  if($('#optimizerBudgets').value.trim()!=='')payload.budgets=budgets;
+  };
+  if($('#optimizerBudgets').value.trim()!=='')payload.budgets=budgets;
   $('#optimizerRecommendation').textContent='正在搜索策略空间…';
   try{state.optimizer=await api('/api/optimizer','POST',payload);renderOptimizer()}
   catch(e){toast(e.message);$('#optimizerRecommendation').innerHTML=`<span class="replay-bad">优化失败：${esc(e.message)}</span>`}
@@ -1021,16 +1025,31 @@ async function refreshState(rebuild=true,forceSettings=false){
   if(state.ui.stateRefresh)return state.ui.stateRefresh;
   const task=(async()=>{
     try{
-      const oldCatalogLen=state.data?.catalog?.length||0;
-      const fresh=await api('/api/state','GET',null,8000);
+      const previous=state.data;
+      const oldCatalogLen=previous?.catalog?.length||0;
+      const useLight=!rebuild&&!!previous;
+      let fresh=await api(useLight?'/api/state?light=1':'/api/state','GET',null,8000);
+      let catalogChanged=false;
+      if(fresh?.light&&previous){
+        catalogChanged=(fresh.runtime?.catalogUpdatedAt||'')!==(previous.runtime?.catalogUpdatedAt||'');
+        fresh={
+          ...previous,...fresh,
+          catalog:previous.catalog||[],
+          paymentProfiles:previous.paymentProfiles||{},
+          configurationPricePreviews:previous.configurationPricePreviews||{},
+          configurationMonthlyPricePreviews:previous.configurationMonthlyPricePreviews||{},
+          orderability:previous.orderability||{}
+        };
+      }
       reconcilePendingTargets(fresh);
       state.data=fresh;
       state.ui.lastStateError='';
       renderStatus();
       renderSettings(forceSettings);
-      if(rebuild||oldCatalogLen!==state.data.catalog.length)buildFilterControls();
+      if(rebuild||oldCatalogLen!==(state.data.catalog||[]).length)buildFilterControls();
       renderTable();
       if(state.data.runtime.catalogError)toast('目录错误：'+state.data.runtime.catalogError);
+      if(catalogChanged)setTimeout(()=>{void refreshState(true)},0);
       return fresh;
     }catch(e){
       const msg=String(e?.message||e);

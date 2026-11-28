@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.21.11
+
+Memory-pressure hardening and storage-recovery rollup.
+
+Highlights:
+
+- integrates the v0.21.10 storage-exhaustion recovery path and the datacenter CLI hotfix (`--datacenter` -> `-d`);
+- streams `/api/state` JSON instead of retaining full string + UTF-8 byte copies;
+- adds lightweight `/api/state?light=1` polling for the 3-second Web UI refresh path;
+- avoids whole-history copies on cache hits;
+- fails closed on `MemoryError`: auto-order is disarmed and the full snapshot cache is released;
+- exposes Python bitness and memory-pressure diagnostics through `/api/health`;
+- prefers 64-bit Python from the Windows live launcher and warns when only 32-bit Python is selected;
+- adds regression coverage for storage recovery and memory-resilience behavior.
+
 ## v0.21.9
 
 Capability-based Read/Admin access-control release.
