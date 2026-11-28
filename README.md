@@ -1,4 +1,4 @@
-﻿# Kimsufi Stock Commander v0.21.11
+# Kimsufi Stock Commander v0.21.11
 
 这是基于你原来的 `watch-kimsufi-autoorder-P1Y.ps1` 持续演化的本地可视化控制台。v0.9 重点修复首轮 Live 测试发现的付款组合、Sold-out 配置发现、表单状态同步与结算价/预算估算问题。
 
@@ -181,7 +181,7 @@ v0.2 不再把付款周期仅作为自由文本：
 默认 CLI 路径沿用旧脚本：
 
 ```text
-C:\Users\user\go\bin\kimsufi-notifier.exe
+%USERPROFILE%\go\bin\kimsufi-notifier.exe
 ```
 
 可以在界面底部修改。
@@ -1202,3 +1202,11 @@ This build integrates the v0.21.10 datacenter hotfix (`--datacenter` -> `-d`) an
 - The worker remains alive, probes storage recovery, and resumes monitoring automatically after writes are durable again.
 - Auto-order stays disarmed after recovery and must be explicitly re-armed by the operator.
 - `/api/health` and `/api/state` expose worker/storage health.
+
+## Third-party dependency
+
+This project invokes `TheoBrigitte/kimsufi-notifier` as an external executable. It is not bundled here and is distributed by its upstream author under the MIT License. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

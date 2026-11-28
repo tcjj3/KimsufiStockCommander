@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
 Kimsufi Stock Commander v0.21.11
 Windows-first local web dashboard for TheoBrigitte/kimsufi-notifier.
@@ -61,7 +61,7 @@ OVH_API_BASES = {
 }
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "exe": r"C:\Users\user\go\bin\kimsufi-notifier.exe",
+    "exe": str(Path.home() / "go" / "bin" / "kimsufi-notifier.exe"),
     "endpoint": "ovh-eu",
     "country": "IE",
     "category": "kimsufi",
