@@ -112,3 +112,10 @@ with tempfile.TemporaryDirectory() as td:
         assert sample["requiredConfigurations"]["safeForUnattended"] is True
 
 print("v0.22 Eco compatibility audit regression: OK")
+
+html = (root / "ui" / "index.html").read_text(encoding="utf-8")
+js = (root / "ui" / "app.js").read_text(encoding="utf-8")
+assert 'id="runEcoCompatAudit"' in html
+assert "/api/diagnostics/eco-compat" in js
+assert "不会读取 OVH 凭证" in js
+assert "不会 checkout 或支付" in js

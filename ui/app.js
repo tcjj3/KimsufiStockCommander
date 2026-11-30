@@ -1148,6 +1148,26 @@ $('#saveBudget').addEventListener('click',async()=>{
     toast('预算策略已保存');
   }catch(e){toast(e.message)}
 });
+$('#runEcoCompatAudit').addEventListener('click',async()=>{
+  const btn=$('#runEcoCompatAudit');
+  const categories=state.data?.settings?.categories||[state.data?.settings?.category||'kimsufi'];
+  $('#diagnosticTitle').textContent='OVH Eco 真实兼容性自检';
+  $('#diagnosticText').textContent='正在使用已保存运行参数执行只读兼容性审计…\n\n不会读取 OVH 凭证，不会 assign cart，不会 checkout 或支付。';
+  $('#diagnosticDialog').showModal();
+  try{
+    btn.disabled=true;btn.textContent='兼容性自检中…';
+    const report=await api('/api/diagnostics/eco-compat','POST',{categories,samplePerCategory:1},180000);
+    $('#diagnosticText').textContent=JSON.stringify(report,null,2);
+    const s=report.summary||{};
+    toast(`兼容性自检：${report.status} · 系列 OK ${s.categoriesOk||0}/${s.categoriesRequested||0} · 样本 OK ${s.samplesOk||0}/${s.samplesChecked||0}`);
+    await refreshState(false);
+  }catch(e){
+    $('#diagnosticText').textContent='兼容性自检失败：\n'+String(e?.message||e);
+    toast('兼容性自检失败：'+String(e?.message||e));
+  }finally{
+    btn.disabled=false;btn.textContent='运行 OVH Eco 真实兼容性自检';
+  }
+});
 $('#saveSettings').addEventListener('click',async()=>{
   try{
     const oldExe=state.data?.settings?.exe||'';
