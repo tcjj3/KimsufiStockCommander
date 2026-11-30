@@ -375,3 +375,29 @@ v0.22 会在首次目录刷新时探测：
 对于开发版/自编译版，如果 `version` 返回 `n/a`，Commander 不会仅因版本未知而拒绝运行；它会根据实际 flags 判断 capability，并在 Web 状态栏显示“版本未知 · 多系列能力已探测”。
 
 更换 `kimsufi-notifier.exe` 路径会清除 capability cache，同时使 SYS/Rise 的 required-configuration preflight 失效并解除相关 AutoOrder 武装。
+
+
+### OVH Eco 真实兼容性自检
+
+v0.22 Web UI 的“运行参数”区域新增 **OVH Eco 真实兼容性自检**。
+
+自检使用当前已经保存的：
+
+- `kimsufi-notifier.exe`
+- Endpoint
+- Country
+- 产品系列
+
+默认每个系列只抽样 1 个 Plan（最多可由 API 请求提高到 3），优先覆盖当前有货 Plan，并在可用时再覆盖缺货 Plan。检查内容包括：
+
+- CLI version / capability probe；
+- category `list` 与 exit-code 语义；
+- Plan availability / memory / storage variants；
+- `order --list-configurations` required configuration；
+- OVH public cart base pricing 与 mandatory options；
+- `check --list-options` catalog option metadata；
+- availability variant 到 cart option 的 orderability 映射。
+
+安全边界是显式的：自检**不会读取 OVH 凭证，不会 assign cart，不会 checkout，不会支付，也不会改变 AutoOrder 状态**。
+
+为了读取 Eco pricing/options/requiredConfiguration，自检会创建匿名公共 cart；这些 cart 不会绑定账号并会自动过期。自检还会预热 Commander 的 public pricing / catalog option 缓存。

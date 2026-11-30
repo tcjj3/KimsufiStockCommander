@@ -24,6 +24,8 @@ Kimsufi Stock Commander 是一个面向 Windows 的 OVH Eco 可视化库存监�
 ## 主要能力
 
 - 动态聚合 Kimsufi / So you Start / Rise 目录，可同时启用多个产品系列；
+- 运行时探测上游 `kimsufi-notifier` 版本与关键命令能力，官方 v1.3.0+ 作为多系列可信基线；
+- 内置 OVH Eco 真实兼容性自检，可在本机实际 CLI/Endpoint/Country 上抽样检查目录、库存、required configuration、public pricing/options 与 orderability，且不会执行账号 assign/checkout/payment；
 - 按精确 RAM/storage 配置监控库存；
 - RAM、NVMe/SATA SSD/HDD、库存、可下单性和价格区间筛选；
 - 任意/固定/白名单/优先级+回退/排除等机房策略；

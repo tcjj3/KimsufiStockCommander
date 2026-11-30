@@ -19,7 +19,10 @@ Highlights:
 - invalidate/disarm non-Kimsufi configuration preflight state when CLI/Endpoint/Country changes;
 - probe upstream `version` and command capabilities at runtime;
 - treat official kimsufi-notifier v1.3.0+ as the trusted multi-category classification baseline;
-- allow version-unknown custom builds when required flags are actually present, while surfacing the uncertainty in Web runtime status.
+- allow version-unknown custom builds when required flags are actually present, while surfacing the uncertainty in Web runtime status;
+- add a bounded real-environment OVH Eco compatibility audit covering catalog, availability, required configurations, public pricing/options and orderability;
+- expose the audit through the Web UI and a read-capability API endpoint;
+- make the audit safety boundary explicit: anonymous public carts may be created, but no OVH credentials, account assignment, checkout or payment are used.
 
 ## v0.21.11
 
