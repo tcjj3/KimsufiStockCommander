@@ -1922,6 +1922,15 @@ class Commander:
             rows = parse_check_output(output)
             has_available = any(x.get("status") == "available" for x in rows)
             return CommandResult(0 if has_available else 1, output, args)
+        if args[0] == "order" and "--list-configurations" in args:
+            return CommandResult(
+                0,
+                "item-configuration\n------------------\n"
+                "dedicated_datacenter=gra\n"
+                "dedicated_datacenter=rbx\n"
+                "region=europe\n",
+                args,
+            )
         if args[0] == "order" and "--list-prices" in args:
             try:
                 p = args[args.index("--plan-code") + 1]
@@ -1990,6 +1999,76 @@ class Commander:
             "--country", str(self.settings["country"]),
         ]
 
+    def order_list_configurations_command(self, plan_code: str) -> list[str]:
+        return [
+            "order", "--plan-code", plan_code, "--list-configurations",
+            "--endpoint", str(self.settings["endpoint"]),
+            "--country", str(self.settings["country"]),
+        ]
+
+    def _order_configuration_context(self, plan_code: str) -> str:
+        return (
+            f"{self.settings.get('endpoint','')}|{self.settings.get('country','')}|"
+            f"{str(plan_code or '').strip()}"
+        )
+
+    def preflight_order_configurations(self, plan_code: str) -> dict[str, Any]:
+        """Fail-closed preflight for non-interactive ordering.
+
+        Upstream kimsufi-notifier prompts on stdin when a required item
+        configuration has multiple allowed values and was not resolved by its
+        automatic configuration logic. Commander must never enter that prompt
+        during an unattended stock hit.
+        """
+        plan = str(plan_code or "").strip()
+        if not plan:
+            return {
+                "status": "error", "safe": False, "reason": "plan_missing",
+                "context": self._order_configuration_context(plan),
+                "manualConfigurations": {},
+            }
+
+        r = self.run_cli(self.order_list_configurations_command(plan), timeout=90)
+        context = self._order_configuration_context(plan)
+        if r.code != 0:
+            return {
+                "status": "error", "safe": False,
+                "reason": f"list-configurations failed ({r.code}): {r.output[-1200:]}",
+                "context": context, "manualConfigurations": {},
+            }
+
+        configurations = parse_required_configurations_output(r.output)
+        # kimsufi-notifier resolves region from the endpoint and configures the
+        # selected datacenter after option setup. Neither requires stdin.
+        ignored = {"dedicated_datacenter", "region"}
+        manual = {
+            label: values for label, values in configurations.items()
+            if label not in ignored
+        }
+        if manual:
+            return {
+                "status": "manual_required", "safe": False,
+                "reason": "interactive_required:" + ",".join(sorted(manual)),
+                "context": context, "manualConfigurations": manual,
+                "allConfigurations": configurations,
+            }
+        return {
+            "status": "safe", "safe": True, "reason": "ok",
+            "context": context, "manualConfigurations": {},
+            "allConfigurations": configurations,
+        }
+
+    def _target_configuration_preflight_current(self, target: dict[str, Any]) -> bool:
+        category = normalize_category_key(target.get("category")) or "kimsufi"
+        if category == "kimsufi":
+            # Preserve the already-proven v0.21.x Kimsufi checkout path.
+            return True
+        return (
+            str(target.get("orderConfigurationValidationStatus", "")) == "safe"
+            and str(target.get("orderConfigurationValidationContext", ""))
+            == self._order_configuration_context(str(target.get("planCode", "")))
+        )
+
     def refresh_catalog(self) -> None:
         with self.state_lock:
             if self.catalog_refreshing:
@@ -2006,11 +2085,19 @@ class Commander:
             seen_plans: set[tuple[str, str]] = set()
             for category in categories:
                 base_result = self.run_cli(self.list_command(category))
-                if base_result.code != 0:
+                parsed_plans = parse_list_output(base_result.output)
+                # Upstream intentionally exits 1 when no matching server is
+                # currently available, even though it still prints the complete
+                # catalog. Treat 0/1 as valid list results and parse first.
+                if base_result.code not in (0, 1):
                     category_errors[category] = f"list failed ({base_result.code}): {base_result.output[-1000:]}"
                     self.log_error(f"catalog list {category}: {category_errors[category]}")
                     continue
-                for plan in parse_list_output(base_result.output):
+                if base_result.code == 0 and not parsed_plans:
+                    category_errors[category] = "list returned no parseable plans"
+                    self.log_error(f"catalog list {category}: {category_errors[category]}")
+                    continue
+                for plan in parsed_plans:
                     plan = dict(plan)
                     plan["categoryKey"] = category
                     plan["category"] = str(plan.get("category") or CATEGORY_LABELS.get(category, category))
@@ -2119,6 +2206,28 @@ class Commander:
             raise ValueError("planCode is required")
         tid = self._target_key(plan, memory, storage, category)
 
+        configuration_validation: dict[str, Any] | None = None
+        if bool(payload.get("autoOrder")) and category != "kimsufi":
+            existing = dict(self.targets.get(tid) or {})
+            if (
+                str(existing.get("orderConfigurationValidationStatus", "")) == "safe"
+                and str(existing.get("orderConfigurationValidationContext", ""))
+                == self._order_configuration_context(plan)
+            ):
+                configuration_validation = {
+                    "status": "safe", "safe": True, "reason": "cached",
+                    "context": self._order_configuration_context(plan),
+                    "manualConfigurations": {},
+                }
+            else:
+                configuration_validation = self.preflight_order_configurations(plan)
+            if not bool(configuration_validation.get("safe")):
+                reason = str(configuration_validation.get("reason", "configuration preflight failed"))
+                raise ValueError(
+                    "该非 Kimsufi 目标存在无人值守下单配置风险，不能启用自动下单："
+                    + reason
+                )
+
         if bool(payload.get("autoOrder")):
             row = next((x for x in self.catalog if str(x.get("id", "")) == tid), None)
             if row is not None:
@@ -2160,6 +2269,12 @@ class Commander:
                 "autoPay": bool(self.settings["orderDefaults"]["autoPay"]),
             })
             t["category"] = category
+            if configuration_validation is not None:
+                t["orderConfigurationValidationStatus"] = str(configuration_validation.get("status", ""))
+                t["orderConfigurationValidationReason"] = str(configuration_validation.get("reason", ""))
+                t["orderConfigurationValidationContext"] = str(configuration_validation.get("context", ""))
+                t["orderConfigurationManualRequired"] = dict(configuration_validation.get("manualConfigurations", {}) or {})
+                t["orderConfigurationValidationAt"] = now_iso()
             for k in ["name", "price", "watch", "autoOrder", "desiredQty", "orderPriority",
                       "budgetReserveOverride", "orderMemoryOption", "orderStorageOption",
                       "inheritPrice", "priceDuration", "priceMode", "autoPay"]:
@@ -3371,6 +3486,19 @@ class Commander:
         if not armed or not t.get("autoOrder") or t.get("review"):
             return
 
+        if not self._target_configuration_preflight_current(t):
+            note = "non-Kimsufi required-configuration preflight is missing or stale"
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["lastOrderResult"] = "configuration_preflight_blocked"
+                    tt["orderConfigurationValidationStatus"] = (
+                        "stale" if tt.get("orderConfigurationValidationStatus") else "missing"
+                    )
+                    tt["orderConfigurationValidationReason"] = note
+                    atomic_write_json(self.targets_path, self.targets)
+            return
+
         # Cheap early checks before taking the checkout mutex.
         if int(t.get("completedQty", 0)) >= int(t.get("desiredQty", 1)):
             return
@@ -3729,12 +3857,26 @@ class Commander:
             nt["events"] = [str(x) for x in nt.get("events", []) if str(x) in allowed_events]
             nt["silentEvents"] = [str(x) for x in nt.get("silentEvents", []) if str(x) in allowed_events]
             self.settings["notifications"] = nt
-            catalog_scope_changed = (
+            endpoint_or_country_changed = (
                 old_endpoint != str(self.settings.get("endpoint", ""))
                 or old_country != str(self.settings.get("country", ""))
+            )
+            catalog_scope_changed = (
+                endpoint_or_country_changed
                 or old_categories != tuple(self.settings.get("categories", []))
             )
-            if old_endpoint != str(self.settings.get("endpoint", "")) or old_country != str(self.settings.get("country", "")):
+            if endpoint_or_country_changed:
+                for target in self.targets.values():
+                    category = normalize_category_key(target.get("category")) or "kimsufi"
+                    if category == "kimsufi":
+                        continue
+                    if target.get("autoOrder"):
+                        target["autoOrder"] = False
+                        target["lastOrderResult"] = "configuration_preflight_stale"
+                    target["orderConfigurationValidationStatus"] = "stale"
+                    target["orderConfigurationValidationReason"] = "endpoint/country changed; revalidate before auto-order"
+                    target["orderConfigurationValidationContext"] = ""
+                atomic_write_json(self.targets_path, self.targets)
                 self.price_cache = {}
                 self.config_price_cache = {}
                 self.ovh_pricing_cache = {}
@@ -4589,6 +4731,27 @@ def build_watch_prediction(
         "forecast": forecast,
         "nextPeak": peak,
     }
+
+
+def parse_required_configurations_output(text: str) -> dict[str, list[str]]:
+    """Parse `order --list-configurations` output.
+
+    Upstream also prints cart progress lines containing '=' (for example
+    `> cart created id=...`), so only accept plain label=value rows.
+    """
+    rows: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        s = line.strip()
+        m = re.fullmatch(r"([A-Za-z][A-Za-z0-9_.-]*)=(.+)", s)
+        if not m:
+            continue
+        label, value = m.group(1), m.group(2).strip()
+        if not value:
+            continue
+        bucket = rows.setdefault(label, [])
+        if value not in bucket:
+            bucket.append(value)
+    return rows
 
 
 def parse_list_output(text: str) -> list[dict[str, Any]]:
