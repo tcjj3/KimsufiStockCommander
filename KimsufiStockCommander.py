@@ -392,6 +392,8 @@ class Commander:
         self.snapshot_cache_generation = -1
         self.order_lock = threading.Lock()
         self.cli_semaphore = threading.Semaphore(4)
+        self.cli_capability_lock = threading.Lock()
+        self.cli_capabilities: dict[str, Any] | None = None
         self.stop_event = threading.Event()
         self.catalog_refresh_event = threading.Event()
         self.force_poll_event = threading.Event()
@@ -1882,9 +1884,144 @@ class Commander:
             )
         return CommandResult(proc.returncode, proc.stdout or "", full)
 
+    def probe_cli_capabilities(self, *, force: bool = False) -> dict[str, Any]:
+        if not force and isinstance(self.cli_capabilities, dict):
+            return dict(self.cli_capabilities)
+
+        with self.cli_capability_lock:
+            if not force and isinstance(self.cli_capabilities, dict):
+                return dict(self.cli_capabilities)
+
+            checked_at = now_iso()
+            if not self.cli_exists():
+                data = {
+                    "status": "missing", "found": False, "checkedAt": checked_at,
+                    "version": "", "versionKnown": False, "versionTuple": None,
+                    "multiCategoryStatus": "unsupported",
+                    "features": {},
+                    "errors": ["kimsufi-notifier executable not found"],
+                }
+                self.cli_capabilities = data
+                return dict(data)
+
+            errors: list[str] = []
+            outputs: dict[str, str] = {}
+            for name, args in (
+                ("version", ["version"]),
+                ("listHelp", ["list", "--help"]),
+                ("checkHelp", ["check", "--help"]),
+                ("orderHelp", ["order", "--help"]),
+            ):
+                try:
+                    r = self.run_cli(args, timeout=20)
+                    outputs[name] = r.output or ""
+                    if r.code != 0:
+                        errors.append(f"{name}: exit={r.code}")
+                except Exception as e:
+                    outputs[name] = ""
+                    errors.append(f"{name}: {type(e).__name__}: {e}")
+
+            version_tuple = parse_upstream_semver(outputs.get("version", ""))
+            version = ".".join(str(x) for x in version_tuple) if version_tuple else ""
+            list_help = outputs.get("listHelp", "").lower()
+            check_help = outputs.get("checkHelp", "").lower()
+            order_help = outputs.get("orderHelp", "").lower()
+            features = {
+                "categoryFilter": "--category" in list_help,
+                "soyoustartCategory": "soyoustart" in list_help,
+                "riseCategory": "rise" in list_help,
+                "checkListOptions": "--list-options" in check_help,
+                "orderListConfigurations": "--list-configurations" in order_help,
+                "orderListOptions": "--list-options" in order_help,
+                "orderListPrices": "--list-prices" in order_help,
+                "itemOption": "--item-option" in order_help,
+                "priceDuration": "--price-duration" in order_help,
+                "priceMode": "--price-mode" in order_help,
+            }
+            multi_flags = (
+                features["categoryFilter"]
+                and features["soyoustartCategory"]
+                and features["riseCategory"]
+            )
+            if not multi_flags:
+                multi_status = "unsupported"
+            elif version_tuple is not None and version_tuple < (1, 3, 0):
+                multi_status = "known_old"
+            elif version_tuple is not None:
+                multi_status = "trusted"
+            else:
+                # Development/custom builds may report n/a even when built from a
+                # post-v1.3 tree. Do not hard-fail them if the required flags exist.
+                multi_status = "unknown_version"
+
+            required = (
+                features["categoryFilter"]
+                and features["checkListOptions"]
+                and features["orderListOptions"]
+                and features["orderListPrices"]
+                and features["itemOption"]
+                and features["priceDuration"]
+                and features["priceMode"]
+            )
+            data = {
+                "status": "ok" if required else "incompatible",
+                "found": True,
+                "checkedAt": checked_at,
+                "version": version,
+                "versionKnown": version_tuple is not None,
+                "versionTuple": list(version_tuple) if version_tuple else None,
+                "versionText": outputs.get("version", "")[:1000],
+                "multiCategoryStatus": multi_status,
+                "features": features,
+                "errors": errors,
+            }
+            self.cli_capabilities = data
+            return dict(data)
+
+    def non_kimsufi_cli_block_reason(self) -> str:
+        caps = self.probe_cli_capabilities()
+        features = dict(caps.get("features", {}) or {})
+        if not bool(caps.get("found")):
+            return "kimsufi-notifier executable not found"
+        if not (
+            features.get("categoryFilter")
+            and features.get("soyoustartCategory")
+            and features.get("riseCategory")
+        ):
+            return "upstream CLI lacks Kimsufi/SoYouStart/Rise category capability"
+        status = str(caps.get("multiCategoryStatus", ""))
+        if status == "known_old":
+            version = str(caps.get("version", "") or "unknown")
+            return (
+                f"kimsufi-notifier {version} is below the v1.3.0 multi-category "
+                "classification safety baseline"
+            )
+        return ""
+
     def _run_demo_cli(self, args: list[str]) -> CommandResult:
         if not args:
             return CommandResult(1, "missing command", args)
+        if args[0] == "version":
+            return CommandResult(
+                0,
+                "kimsufi-notifier, version 1.3.0 (branch: demo, revision: demo)\n",
+                args,
+            )
+        if args[0] == "list" and "--help" in args:
+            return CommandResult(
+                0,
+                "Flags:\n  --category string (allowed values: kimsufi, soyoustart, rise)\n",
+                args,
+            )
+        if args[0] == "check" and "--help" in args:
+            return CommandResult(0, "Flags:\n  --list-options\n", args)
+        if args[0] == "order" and "--help" in args:
+            return CommandResult(
+                0,
+                "Flags:\n  --list-configurations\n  --list-options\n  --list-prices\n"
+                "  --item-option\n  --price-duration\n  --price-mode\n",
+                args,
+            )
         if args[0] == "list":
             category = "kimsufi"
             if "--category" in args:
@@ -2028,6 +2165,22 @@ class Commander:
                 "manualConfigurations": {},
             }
 
+        cli_reason = self.non_kimsufi_cli_block_reason()
+        caps = self.probe_cli_capabilities()
+        if cli_reason:
+            return {
+                "status": "error", "safe": False, "reason": cli_reason,
+                "context": self._order_configuration_context(plan),
+                "manualConfigurations": {},
+            }
+        if not bool((caps.get("features") or {}).get("orderListConfigurations")):
+            return {
+                "status": "error", "safe": False,
+                "reason": "upstream CLI lacks --list-configurations",
+                "context": self._order_configuration_context(plan),
+                "manualConfigurations": {},
+            }
+
         r = self.run_cli(self.order_list_configurations_command(plan), timeout=90)
         context = self._order_configuration_context(plan)
         if r.code != 0:
@@ -2083,7 +2236,12 @@ class Commander:
             plans: list[dict[str, Any]] = []
             category_errors: dict[str, str] = {}
             seen_plans: set[tuple[str, str]] = set()
+            non_kimsufi_block = self.non_kimsufi_cli_block_reason() if any(x != "kimsufi" for x in categories) else ""
             for category in categories:
+                if category != "kimsufi" and non_kimsufi_block:
+                    category_errors[category] = non_kimsufi_block
+                    self.log_error(f"catalog list {category}: {non_kimsufi_block}")
+                    continue
                 base_result = self.run_cli(self.list_command(category))
                 parsed_plans = parse_list_output(base_result.output)
                 # Upstream intentionally exits 1 when no matching server is
@@ -3808,6 +3966,7 @@ class Commander:
             patch["categories"] = [patch["category"]]
         catalog_scope_changed = False
         with self.state_lock:
+            old_exe = str(self.settings.get("exe", ""))
             old_endpoint = str(self.settings.get("endpoint", ""))
             old_country = str(self.settings.get("country", ""))
             old_categories = tuple(normalize_categories(self.settings.get("categories"), self.settings.get("category")))
@@ -3857,15 +4016,19 @@ class Commander:
             nt["events"] = [str(x) for x in nt.get("events", []) if str(x) in allowed_events]
             nt["silentEvents"] = [str(x) for x in nt.get("silentEvents", []) if str(x) in allowed_events]
             self.settings["notifications"] = nt
+            cli_changed = old_exe != str(self.settings.get("exe", ""))
             endpoint_or_country_changed = (
                 old_endpoint != str(self.settings.get("endpoint", ""))
                 or old_country != str(self.settings.get("country", ""))
             )
+            ordering_context_changed = endpoint_or_country_changed or cli_changed
             catalog_scope_changed = (
-                endpoint_or_country_changed
+                ordering_context_changed
                 or old_categories != tuple(self.settings.get("categories", []))
             )
-            if endpoint_or_country_changed:
+            if cli_changed:
+                self.cli_capabilities = None
+            if ordering_context_changed:
                 for target in self.targets.values():
                     category = normalize_category_key(target.get("category")) or "kimsufi"
                     if category == "kimsufi":
@@ -3874,7 +4037,7 @@ class Commander:
                         target["autoOrder"] = False
                         target["lastOrderResult"] = "configuration_preflight_stale"
                     target["orderConfigurationValidationStatus"] = "stale"
-                    target["orderConfigurationValidationReason"] = "endpoint/country changed; revalidate before auto-order"
+                    target["orderConfigurationValidationReason"] = "CLI/endpoint/country changed; revalidate before auto-order"
                     target["orderConfigurationValidationContext"] = ""
                 atomic_write_json(self.targets_path, self.targets)
                 self.price_cache = {}
@@ -3964,6 +4127,7 @@ class Commander:
         built_ms = round((time.monotonic() - started) * 1000.0, 1)
         runtime_base.update({
             "cliFound": self.cli_exists(),
+            "cliCapabilities": dict(self.cli_capabilities or {"status": "not_probed"}),
             "authReady": ok,
             "missingCredentials": missing,
             "knownDatacenters": dcs,
@@ -4079,6 +4243,7 @@ class Commander:
                 "snapshotAgeMs": (round(max(0.0, (time.monotonic() - self.snapshot_cache_at) * 1000.0), 1)
                                   if self.snapshot_cache is not None and self.snapshot_cache_at > 0 else None),
                 "cliFound": self.cli_exists(),
+                "cliCapabilities": dict(self.cli_capabilities or {"status": "not_probed"}),
                 "authReady": ok,
                 "missingCredentials": missing,
                 "knownDatacenters": sorted(set(KNOWN_DCS + [dc for row in self.catalog for dc in row.get("datacenters", [])])),
@@ -4128,6 +4293,8 @@ class Commander:
             "memoryAutoOrderDisarmed": bool(self.memory_autoorder_disarmed),
             "stockHistoryFileBytes": self.stock_history_path.stat().st_size if self.stock_history_path.exists() else 0,
             "stockHistoryCacheEntries": len(self._stock_history_cache),
+            "cliFound": self.cli_exists(),
+            "cliCapabilities": dict(self.cli_capabilities or {"status": "not_probed"}),
         }
 
     def start_worker(self) -> None:
@@ -4731,6 +4898,16 @@ def build_watch_prediction(
         "forecast": forecast,
         "nextPeak": peak,
     }
+
+
+def parse_upstream_semver(text: str) -> tuple[int, int, int] | None:
+    value = str(text or "")
+    m = re.search(r"(?i)\bversion\s+v?(\d+)\.(\d+)\.(\d+)\b", value)
+    if not m:
+        m = re.search(r"(?i)(?<![A-Za-z0-9])v?(\d+)\.(\d+)\.(\d+)(?![A-Za-z0-9])", value)
+    if not m:
+        return None
+    return tuple(int(m.group(i)) for i in (1, 2, 3))
 
 
 def parse_required_configurations_output(text: str) -> dict[str, list[str]]:
