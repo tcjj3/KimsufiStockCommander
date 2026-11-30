@@ -1,6 +1,20 @@
-# Kimsufi Stock Commander v0.21.11
+# Kimsufi Stock Commander v0.22.0-dev
 
-这是基于你原来的 `watch-kimsufi-autoorder-P1Y.ps1` 持续演化的本地可视化控制台。v0.9 重点修复首轮 Live 测试发现的付款组合、Sold-out 配置发现、表单状态同步与结算价/预算估算问题。
+这是基于原来的 `watch-kimsufi-autoorder-P1Y.ps1` 持续演化的本地可视化控制台。
+
+> 稳定 Release：**v0.21.11**  
+> 当前 main 开发线：**v0.22.0-dev**
+
+## v0.22.0-dev：OVH Eco 多产品系列
+
+目录层现在可以同时启用 **Kimsufi / So you Start / Rise**：
+
+- 一个 Commander 同时聚合多个 category，不再需要在三套实例之间切换；
+- catalog 行和 target 显式携带 category；
+- Kimsufi 继续使用旧 target ID，既有 receipt / REVIEW lock / 历史数据不改名；
+- So you Start / Rise 使用带 category 前缀的新 target ID，避免跨系列冲突；
+- Web UI 新增产品系列多选设置、系列筛选与系列标识；
+- 价格、orderability、预算、机房策略、REVIEW 与 fail-closed 下单安全链继续复用现有逻辑。
 
 
 

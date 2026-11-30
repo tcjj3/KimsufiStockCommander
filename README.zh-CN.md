@@ -1,8 +1,9 @@
 # Kimsufi Stock Commander
 
-Kimsufi Stock Commander 是一个面向 Windows 的 Kimsufi 可视化库存监控与保守自动下单控制台，支持精确配置、机房策略、付款周期/价格模式、预算闸门、通知、库存历史、回放、策略优化，以及可选的 Web/API Bearer Token 鉴权。
+Kimsufi Stock Commander 是一个面向 Windows 的 OVH Eco 可视化库存监控与保守自动下单控制台。稳定版以 Kimsufi 为核心；v0.22 开发线开始同时支持 Kimsufi、So you Start 与 Rise，并继续支持精确配置、机房策略、付款周期/价格模式、预算闸门、通知、库存历史、回放、策略优化，以及可选的 Web/API Bearer Token 鉴权。
 
-> **当前公开版本：v0.21.9**  
+> **当前公开版本：v0.21.11**  
+> **main 开发线：v0.22.0-dev（Kimsufi / So you Start / Rise 多系列）**  
 > **许可证：MIT**  
 > 本项目为独立社区工具，与 OVHcloud/Kimsufi 无隶属或官方支持关系。
 
@@ -22,7 +23,7 @@ Kimsufi Stock Commander 是一个面向 Windows 的 Kimsufi 可视化库存监�
 
 ## 主要能力
 
-- 动态读取 Kimsufi 目录；
+- 动态聚合 Kimsufi / So you Start / Rise 目录，可同时启用多个产品系列；
 - 按精确 RAM/storage 配置监控库存；
 - RAM、NVMe/SATA SSD/HDD、库存、可下单性和价格区间筛选；
 - 任意/固定/白名单/优先级+回退/排除等机房策略；

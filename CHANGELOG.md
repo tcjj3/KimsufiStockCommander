@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.22.0-dev
+
+OVH Eco multi-category development line.
+
+Highlights:
+
+- monitor Kimsufi, So you Start and Rise simultaneously in one Commander;
+- keep legacy Kimsufi target IDs stable for receipt/REVIEW/history compatibility;
+- namespace new So you Start / Rise target IDs by category;
+- add category-aware catalog aggregation, target persistence and Web UI filtering;
+- preserve the existing pricing, orderability, budget, datacenter and fail-closed order pipeline;
+- normalize legacy single-category settings into the new multi-category model;
+- restore UTF-8 BOM consistency for all PowerShell scripts covered by the Windows PowerShell 5.1 regression test.
+
 ## v0.21.11
 
 Memory-pressure hardening and storage-recovery rollup.

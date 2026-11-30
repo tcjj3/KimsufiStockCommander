@@ -325,3 +325,20 @@ Tray 新增：
 - 启动脚本优先选择 64 位 Python。
 
 Windows 建议安装 64 位 Python 3。升级后浏览器执行一次 Ctrl+F5。
+
+
+## v0.21.11 -> v0.22.0-dev
+
+无需迁移或删除现有 `data/`。
+
+v0.22 将单一 `category` 扩展为 `categories` 多选列表，支持同时聚合：
+
+- `kimsufi`
+- `soyoustart`
+- `rise`
+
+旧设置只有 `category` 时会自动转换为单元素 `categories`。既有 Kimsufi target ID 保持原格式，因此旧 receipt、REVIEW lock、预算记录和历史 target 引用不会改名。
+
+新增 So you Start / Rise target 使用 category 前缀 ID，以避免不同产品系列出现 Plan/配置碰撞。
+
+产品系列范围变化后会触发目录刷新；Web UI 不会在新目录尚未生成时用旧 catalog 立即重扫配置价格。
