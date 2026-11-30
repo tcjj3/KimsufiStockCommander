@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 $Startup = [Environment]::GetFolderPath('Startup')
 $Cmd = Join-Path $Startup 'Kimsufi Stock Commander.cmd'
 if (Test-Path -LiteralPath $Cmd) { Remove-Item -LiteralPath $Cmd -Force }

@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $exe = "$env:USERPROFILE\go\bin\kimsufi-notifier.exe"
 

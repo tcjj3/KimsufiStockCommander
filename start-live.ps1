@@ -18,7 +18,7 @@ if ($pythonSelector -eq '-3') {
   try {
     $bits = (& py.exe -3 -c "import struct; print(struct.calcsize('P') * 8)" 2>$null | Out-String).Trim()
     if ($bits -eq '32') {
-      Write-Warning "Only 32-bit Python was selected. this build can reduce peak memory, but 64-bit Python is strongly recommended."
+      Write-Warning "Only 32-bit Python was selected. This build can reduce peak memory, but 64-bit Python is strongly recommended."
     }
   } catch {}
 }
