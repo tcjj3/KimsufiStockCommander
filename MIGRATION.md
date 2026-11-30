@@ -359,3 +359,19 @@ kimsufi-notifier order --plan-code <PLAN> --list-configurations ...
 上游会自动处理 `dedicated_datacenter` 与 `region`；如果还存在其它多值 required configuration，上游正式 `order` 会进入 stdin 交互。Commander 因此 fail-closed 拒绝启用该目标的 AutoOrder。
 
 Endpoint/Country 变化会令已有 SYS/Rise configuration preflight 失效，并自动关闭这些目标的 AutoOrder，要求在新上下文重新验证。Kimsufi 保持 v0.21.x 的既有下单行为。
+
+
+### Upstream kimsufi-notifier capability baseline
+
+v0.22 会在首次目录刷新时探测：
+
+- `version`
+- `list --help`
+- `check --help`
+- `order --help`
+
+已知官方版本低于 **v1.3.0** 时，So you Start / Rise 会 fail-closed，因为上游 v1.3.0 才加入 planCode short-code category fallback，修复部分计划 category 缺失导致的漏分类。
+
+对于开发版/自编译版，如果 `version` 返回 `n/a`，Commander 不会仅因版本未知而拒绝运行；它会根据实际 flags 判断 capability，并在 Web 状态栏显示“版本未知 · 多系列能力已探测”。
+
+更换 `kimsufi-notifier.exe` 路径会清除 capability cache，同时使 SYS/Rise 的 required-configuration preflight 失效并解除相关 AutoOrder 武装。

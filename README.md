@@ -16,7 +16,8 @@
 - Web UI 新增产品系列多选设置、系列筛选与系列标识；
 - 价格、orderability、预算、机房策略、REVIEW 与 fail-closed 下单安全链继续复用现有逻辑；
 - 兼容上游 `list` 的特殊退出语义：即使当前全系列缺货、CLI 以 exit 1 结束，只要已经打印出有效目录就继续保留 catalog；
-- So you Start / Rise 启用 AutoOrder 前会执行 `order --list-configurations` 无人值守预检；若上游仍需要 stdin 人工选择额外 required configuration，则拒绝武装，而不是在抢货瞬间卡住。
+- So you Start / Rise 启用 AutoOrder 前会执行 `order --list-configurations` 无人值守预检；若上游仍需要 stdin 人工选择额外 required configuration，则拒绝武装，而不是在抢货瞬间卡住；
+- 启动后会探测上游 CLI 版本与 flags。官方 **v1.3.0+** 是多系列可信基线；已知旧版会阻止 SYS/Rise，版本为 `n/a` 的自编译版本则按实际 capabilities 运行并在 UI 标记“版本未知”。
 
 
 

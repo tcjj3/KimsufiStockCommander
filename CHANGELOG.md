@@ -16,7 +16,10 @@ Highlights:
 - preserve sold-out category catalogs when upstream `list` prints valid rows but exits with code 1;
 - preflight So you Start / Rise required item configurations before AutoOrder is allowed;
 - block non-interactive ordering when upstream would otherwise prompt on stdin for unresolved multi-value required configurations;
-- invalidate/disarm non-Kimsufi configuration preflight state when Endpoint/Country changes.
+- invalidate/disarm non-Kimsufi configuration preflight state when CLI/Endpoint/Country changes;
+- probe upstream `version` and command capabilities at runtime;
+- treat official kimsufi-notifier v1.3.0+ as the trusted multi-category classification baseline;
+- allow version-unknown custom builds when required flags are actually present, while surfacing the uncertainty in Web runtime status.
 
 ## v0.21.11
 

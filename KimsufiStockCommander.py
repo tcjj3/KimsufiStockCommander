@@ -2233,6 +2233,9 @@ class Commander:
                 raise FileNotFoundError(f"kimsufi-notifier not found: {self.settings.get('exe')}")
 
             categories = normalize_categories(self.settings.get("categories"), self.settings.get("category"))
+            # Probe once per executable even for Kimsufi-only mode so runtime/UI
+            # can report the exact upstream version and capability state.
+            self.probe_cli_capabilities()
             plans: list[dict[str, Any]] = []
             category_errors: dict[str, str] = {}
             seen_plans: set[tuple[str, str]] = set()
