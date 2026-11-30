@@ -342,3 +342,20 @@ v0.22 将单一 `category` 扩展为 `categories` 多选列表，支持同时聚
 新增 So you Start / Rise target 使用 category 前缀 ID，以避免不同产品系列出现 Plan/配置碰撞。
 
 产品系列范围变化后会触发目录刷新；Web UI 不会在新目录尚未生成时用旧 catalog 立即重扫配置价格。
+
+
+### v0.22 live compatibility hardening
+
+无需迁移已有数据。
+
+上游 `kimsufi-notifier list` 在“当前没有任何匹配现货”时会在打印完整 catalog 后以 exit code 1 结束。v0.22 现在先解析输出，0/1 都可作为有效目录结果；只有真正的 CLI/API 错误才标记 category refresh 失败。
+
+对于 So you Start / Rise，启用 AutoOrder 时会额外执行：
+
+```text
+kimsufi-notifier order --plan-code <PLAN> --list-configurations ...
+```
+
+上游会自动处理 `dedicated_datacenter` 与 `region`；如果还存在其它多值 required configuration，上游正式 `order` 会进入 stdin 交互。Commander 因此 fail-closed 拒绝启用该目标的 AutoOrder。
+
+Endpoint/Country 变化会令已有 SYS/Rise configuration preflight 失效，并自动关闭这些目标的 AutoOrder，要求在新上下文重新验证。Kimsufi 保持 v0.21.x 的既有下单行为。

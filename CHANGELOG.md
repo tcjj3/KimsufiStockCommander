@@ -12,7 +12,11 @@ Highlights:
 - add category-aware catalog aggregation, target persistence and Web UI filtering;
 - preserve the existing pricing, orderability, budget, datacenter and fail-closed order pipeline;
 - normalize legacy single-category settings into the new multi-category model;
-- restore UTF-8 BOM consistency for all PowerShell scripts covered by the Windows PowerShell 5.1 regression test.
+- restore UTF-8 BOM consistency for all PowerShell scripts covered by the Windows PowerShell 5.1 regression test;
+- preserve sold-out category catalogs when upstream `list` prints valid rows but exits with code 1;
+- preflight So you Start / Rise required item configurations before AutoOrder is allowed;
+- block non-interactive ordering when upstream would otherwise prompt on stdin for unresolved multi-value required configurations;
+- invalidate/disarm non-Kimsufi configuration preflight state when Endpoint/Country changes.
 
 ## v0.21.11
 

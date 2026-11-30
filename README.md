@@ -14,7 +14,9 @@
 - Kimsufi 继续使用旧 target ID，既有 receipt / REVIEW lock / 历史数据不改名；
 - So you Start / Rise 使用带 category 前缀的新 target ID，避免跨系列冲突；
 - Web UI 新增产品系列多选设置、系列筛选与系列标识；
-- 价格、orderability、预算、机房策略、REVIEW 与 fail-closed 下单安全链继续复用现有逻辑。
+- 价格、orderability、预算、机房策略、REVIEW 与 fail-closed 下单安全链继续复用现有逻辑；
+- 兼容上游 `list` 的特殊退出语义：即使当前全系列缺货、CLI 以 exit 1 结束，只要已经打印出有效目录就继续保留 catalog；
+- So you Start / Rise 启用 AutoOrder 前会执行 `order --list-configurations` 无人值守预检；若上游仍需要 stdin 人工选择额外 required configuration，则拒绝武装，而不是在抢货瞬间卡住。
 
 
 
