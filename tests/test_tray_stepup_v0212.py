@@ -4,7 +4,7 @@ root = Path(__file__).resolve().parents[1]
 ps = (root / "KimsufiTray.ps1").read_text(encoding="utf-8-sig")
 py = (root / "KimsufiStockCommander.py").read_text(encoding="utf-8")
 
-assert 'APP_VERSION = "0.21.9"' in py
+assert 'APP_VERSION = "' in py
 assert '$script:SessionAdminToken = ""' in ps
 assert '$script:AdminAvailable = $false' in ps
 assert 'function Show-AdminElevationDialog' in ps

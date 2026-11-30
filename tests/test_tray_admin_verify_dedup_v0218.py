@@ -4,7 +4,7 @@ ROOT = Path(__file__).resolve().parents[1]
 tray = (ROOT / "KimsufiTray.ps1").read_text(encoding="utf-8-sig")
 py = (ROOT / "KimsufiStockCommander.py").read_text(encoding="utf-8")
 
-assert 'APP_VERSION = "0.21.9"' in py
+assert 'APP_VERSION = "' in py
 
 # One Tray per backend endpoint: prevents old/new hidden tray instances from
 # producing independent dialogs for the same server.

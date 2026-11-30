@@ -1140,7 +1140,7 @@ $('#saveSettings').addEventListener('click',async()=>{
     if(!newCategories.length){toast('至少选择一个 OVH Eco 产品系列');return}
     const result=await api('/api/settings','POST',{exe:$('#exePath').value.trim(),endpoint:newEndpoint,country:newCountry,categories:newCategories,pollIntervalSeconds:n($('#pollInterval').value,30),catalogRefreshSeconds:n($('#catalogInterval').value,900),orderDefaults:{priceDuration:$('#priceDuration').value.trim(),priceMode:$('#priceMode').value.trim(),autoPay:$('#autoPay').checked,catalogMonthlyPriceCap:n($('#orderPriceCap').value,0)}},12000);
     applySavedSettings(result,'runtime');
-    if(oldEndpoint===newEndpoint&&oldCountry===newCountry&&hadProfiles){
+    if(oldEndpoint===newEndpoint&&oldCountry===newCountry&&oldCategories===newCategories.join(',')&&hadProfiles){
       try{await api('/api/prices/config-scan','POST',{force:true},180000)}catch(e){toast('运行参数已保存；配置价格刷新失败：'+e.message)}
     }
     setTimeout(()=>{void refreshState(true)},1200);
