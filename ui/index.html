@@ -33,7 +33,15 @@
     </div>
     <div class="grid filters">
       <label>搜索
-        <input id="search" type="search" placeholder="KS-LE-6 / 26skle06 / NVMe">
+        <input id="search" type="search" placeholder="KS / SYS / Rise / Plan / NVMe">
+      </label>
+      <label>产品系列
+        <select id="categoryFilter">
+          <option value="all">全部系列</option>
+          <option value="kimsufi">Kimsufi</option>
+          <option value="soyoustart">So you Start</option>
+          <option value="rise">Rise</option>
+        </select>
       </label>
       <label>库存
         <select id="stockFilter">
@@ -403,6 +411,14 @@
       <label>Country
         <input id="country" type="text" maxlength="8">
       </label>
+      <div>
+        <div class="small-title">OVH Eco 产品系列（可多选）</div>
+        <div id="categorySettings" class="chips">
+          <label class="chip"><input type="checkbox" class="category-setting" value="kimsufi"> Kimsufi</label>
+          <label class="chip"><input type="checkbox" class="category-setting" value="soyoustart"> So you Start</label>
+          <label class="chip"><input type="checkbox" class="category-setting" value="rise"> Rise</label>
+        </div>
+      </div>
       <label>轮询间隔（秒）
         <input id="pollInterval" type="number" min="10" max="3600">
       </label>

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Kimsufi Stock Commander v0.21.11
+Kimsufi Stock Commander v0.22.0-dev
 Windows-first local web dashboard for TheoBrigitte/kimsufi-notifier.
 
 Design goals:
@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
-APP_VERSION = "0.21.11"
+APP_VERSION = "0.22.0-dev"
 CATALOG_OPTION_CACHE_SCHEMA = 2
 DEFAULT_PORT = 8765
 PYTHON_BITS = struct.calcsize("P") * 8
@@ -59,12 +59,38 @@ OVH_API_BASES = {
     "ovh-ca": "https://ca.api.ovh.com/1.0",
     "ovh-us": "https://api.us.ovhcloud.com/1.0",
 }
+SUPPORTED_CATEGORIES = ("kimsufi", "soyoustart", "rise")
+CATEGORY_LABELS = {
+    "kimsufi": "Kimsufi",
+    "soyoustart": "So you Start",
+    "rise": "Rise",
+}
+
+
+def normalize_category_key(value: Any) -> str:
+    key = re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+    return key if key in SUPPORTED_CATEGORIES else ""
+
+
+def normalize_categories(values: Any, legacy: Any = "kimsufi") -> list[str]:
+    raw = values if isinstance(values, (list, tuple, set)) else ([values] if values not in (None, "") else [])
+    out: list[str] = []
+    for value in raw:
+        key = normalize_category_key(value)
+        if key and key not in out:
+            out.append(key)
+    if not out:
+        fallback = normalize_category_key(legacy) or "kimsufi"
+        out = [fallback]
+    return out
+
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "exe": str(Path.home() / "go" / "bin" / "kimsufi-notifier.exe"),
     "endpoint": "ovh-eu",
     "country": "IE",
-    "category": "kimsufi",
+    "category": "kimsufi",  # legacy single-category compatibility
+    "categories": ["kimsufi"],
     "pollIntervalSeconds": 30,
     "catalogRefreshSeconds": 900,
     "catalogWorkers": 4,
@@ -115,6 +141,8 @@ DEMO_LIST_OUTPUT = """planCode          category    name                        
 26skle04          Kimsufi     KS-LE-4                          21.99 EUR    unavailable
 26skle05          Kimsufi     KS-LE-5                          24.99 EUR    available      gra, fra
 26skle06          Kimsufi     KS-LE-6                          26.99 EUR    unavailable
+27sys01           SoYouStart  SYS-DEMO-1                       29.99 EUR    available      rbx
+27rise01          Rise        RISE-DEMO-1                      39.99 EUR    available      gra
 """
 
 DEMO_CHECKS = {
@@ -124,6 +152,8 @@ DEMO_CHECKS = {
     "26skle04": "26skle04    ram-32g-ecc-2400     softraid-2x4000sa      unavailable\n26skle04    ram-32g-ecc-2400     softraid-2x450nvme    unavailable\n",
     "26skle05": "26skle05    ram-64g-ecc-2400     softraid-2x450nvme    available      gra, fra\n",
     "26skle06": "26skle06    ram-128g-ecc-2400    softraid-2x4000sa     unavailable\n26skle06    ram-128g-ecc-2400    softraid-2x512nvme   unavailable\n",
+    "27sys01": "27sys01    ram-64g-ecc-2666     softraid-2x960ssd      available      rbx\n",
+    "27rise01": "27rise01    ram-128g-ecc-3200    softraid-2x1920nvme    available      gra\n",
 }
 
 DEMO_PRICES = {
@@ -297,7 +327,17 @@ class Commander:
         self.catalog_option_cache_path = self.data / "catalog-option-cache.json"
 
         self.demo = demo
-        self.settings = deep_merge(DEFAULT_SETTINGS, load_json(self.settings_path, {}))
+        raw_settings = load_json(self.settings_path, {})
+        if not isinstance(raw_settings, dict):
+            raw_settings = {}
+        self.settings = deep_merge(DEFAULT_SETTINGS, raw_settings)
+        if "categories" not in raw_settings and "category" in raw_settings:
+            self.settings["categories"] = normalize_categories([raw_settings.get("category")])
+        else:
+            self.settings["categories"] = normalize_categories(
+                self.settings.get("categories"), self.settings.get("category", "kimsufi")
+            )
+        self.settings["category"] = self.settings["categories"][0]
         self.targets: dict[str, dict[str, Any]] = load_json(self.targets_path, {})
         self.catalog: list[dict[str, Any]] = load_json(self.catalog_path, [])
         self.price_cache: dict[str, dict[str, Any]] = load_json(self.price_cache_path, {})
@@ -492,8 +532,10 @@ class Commander:
         print("[storage-recovered] data directory is writable again; auto-order remains disarmed", file=sys.stderr, flush=True)
         return True
 
-    def _target_key(self, plan: str, memory: str, storage: str) -> str:
-        return f"{plan}|{memory}|{storage}"
+    def _target_key(self, plan: str, memory: str, storage: str, category: str = "kimsufi") -> str:
+        category_key = normalize_category_key(category) or "kimsufi"
+        legacy = f"{plan}|{memory}|{storage}"
+        return legacy if category_key == "kimsufi" else f"{category_key}|{legacy}"
 
     def _target_hash(self, target_id: str) -> str:
         return hashlib.sha256(target_id.encode("utf-8")).hexdigest()[:16]
@@ -510,6 +552,7 @@ class Commander:
 
     def _reconcile_persistent_safety_state(self) -> None:
         for tid, target in self.targets.items():
+            target.setdefault("category", "kimsufi")
             target.setdefault("orderPriority", 50)
             target.setdefault("budgetReserveOverride", 0.0)
             target.setdefault("orderMemoryIncluded", False)
@@ -1843,7 +1886,23 @@ class Commander:
         if not args:
             return CommandResult(1, "missing command", args)
         if args[0] == "list":
-            return CommandResult(0, DEMO_LIST_OUTPUT, args)
+            category = "kimsufi"
+            if "--category" in args:
+                try:
+                    category = normalize_category_key(args[args.index("--category") + 1]) or "kimsufi"
+                except Exception:
+                    pass
+            rows = [x for x in parse_list_output(DEMO_LIST_OUTPUT)
+                    if normalize_category_key(x.get("category")) == category]
+            lines = ["planCode          category    name                             price        status         datacenters",
+                     "--------          --------    ----                             -----        ------         -----------"]
+            for row in rows:
+                dcs = ", ".join(row.get("datacenters", []))
+                lines.append(
+                    f"{row['planCode']}    {row['category']}    {row['name']}    "
+                    f"{float(row['price']):.2f} {row['currency']}    {row['status']}    {dcs}"
+                )
+            return CommandResult(0, "\n".join(lines) + "\n", args)
         if args[0] == "check":
             try:
                 p = args[args.index("--plan-code") + 1]
@@ -1898,10 +1957,12 @@ class Commander:
 
     # ---------- catalog ----------
 
-    def list_command(self) -> list[str]:
+    def list_command(self, category: str | None = None) -> list[str]:
+        selected = normalize_categories(self.settings.get("categories"), self.settings.get("category"))
+        category_key = normalize_category_key(category) or selected[0]
         return [
             "list",
-            "--category", str(self.settings["category"]),
+            "--category", category_key,
             "--endpoint", str(self.settings["endpoint"]),
             "--country", str(self.settings["country"]),
         ]
@@ -1938,48 +1999,76 @@ class Commander:
         try:
             if not self.cli_exists():
                 raise FileNotFoundError(f"kimsufi-notifier not found: {self.settings.get('exe')}")
-            base_result = self.run_cli(self.list_command())
-            if base_result.code != 0:
-                raise RuntimeError(f"list failed ({base_result.code}): {base_result.output[-1000:]}")
-            plans = parse_list_output(base_result.output)
+
+            categories = normalize_categories(self.settings.get("categories"), self.settings.get("category"))
+            plans: list[dict[str, Any]] = []
+            category_errors: dict[str, str] = {}
+            seen_plans: set[tuple[str, str]] = set()
+            for category in categories:
+                base_result = self.run_cli(self.list_command(category))
+                if base_result.code != 0:
+                    category_errors[category] = f"list failed ({base_result.code}): {base_result.output[-1000:]}"
+                    self.log_error(f"catalog list {category}: {category_errors[category]}")
+                    continue
+                for plan in parse_list_output(base_result.output):
+                    plan = dict(plan)
+                    plan["categoryKey"] = category
+                    plan["category"] = str(plan.get("category") or CATEGORY_LABELS.get(category, category))
+                    key = (category, str(plan.get("planCode", "")))
+                    if key in seen_plans:
+                        continue
+                    seen_plans.add(key)
+                    plans.append(plan)
+
+            if not plans and category_errors:
+                raise RuntimeError("; ".join(f"{k}: {v}" for k, v in category_errors.items()))
 
             workers = max(1, min(8, int(self.settings.get("catalogWorkers", 4))))
-            variants_by_plan: dict[str, list[dict[str, Any]]] = {}
+            variants_by_plan: dict[tuple[str, str], list[dict[str, Any]]] = {}
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {pool.submit(self.run_cli, self.check_command(p["planCode"])): p["planCode"] for p in plans}
+                futures = {
+                    pool.submit(self.run_cli, self.check_command(p["planCode"])):
+                    (str(p["categoryKey"]), str(p["planCode"]))
+                    for p in plans
+                }
                 for fut in as_completed(futures):
-                    plan_code = futures[fut]
+                    ref = futures[fut]
                     try:
                         r = fut.result()
-                        # IMPORTANT: kimsufi-notifier intentionally exits 1 when every returned
-                        # configuration is unavailable, after printing the full table. Parse first.
                         parsed = parse_check_output(r.output)
-                        variants_by_plan[plan_code] = parsed
+                        variants_by_plan[ref] = parsed
                         if r.code not in (0, 1):
-                            self.log_error(f"catalog check {plan_code}: code={r.code} {r.output[-1000:]}")
+                            self.log_error(f"catalog check {ref[0]}/{ref[1]}: code={r.code} {r.output[-1000:]}")
                     except Exception as e:
-                        variants_by_plan[plan_code] = []
-                        self.log_error(f"catalog check {plan_code}: {e}")
+                        variants_by_plan[ref] = []
+                        self.log_error(f"catalog check {ref[0]}/{ref[1]}: {e}")
 
-            # If the availability endpoint has no rows at all, discover mandatory
-            # memory/storage choices from the catalog instead. This keeps sold-out
-            # products fully configurable in the UI.
-            missing_plans = [p["planCode"] for p in plans if not variants_by_plan.get(p["planCode"])]
-            if missing_plans:
+            missing_refs = [
+                (str(p["categoryKey"]), str(p["planCode"]))
+                for p in plans
+                if not variants_by_plan.get((str(p["categoryKey"]), str(p["planCode"])))
+            ]
+            if missing_refs:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    futures = {pool.submit(self.run_cli, self.check_list_options_command(plan)): plan for plan in missing_plans}
+                    futures = {
+                        pool.submit(self.run_cli, self.check_list_options_command(plan_code)):
+                        (category, plan_code)
+                        for category, plan_code in missing_refs
+                    }
                     for fut in as_completed(futures):
-                        plan_code = futures[fut]
+                        ref = futures[fut]
                         try:
                             r = fut.result()
                             opts = parse_catalog_options_output(r.output) if r.code == 0 else {}
-                            variants_by_plan[plan_code] = catalog_option_variants(plan_code, opts)
+                            variants_by_plan[ref] = catalog_option_variants(ref[1], opts)
                         except Exception as e:
-                            self.log_error(f"catalog option discovery {plan_code}: {e}")
+                            self.log_error(f"catalog option discovery {ref[0]}/{ref[1]}: {e}")
 
             rows: list[dict[str, Any]] = []
             for p in plans:
-                variants = variants_by_plan.get(p["planCode"]) or [{
+                category = str(p.get("categoryKey") or "kimsufi")
+                ref = (category, str(p["planCode"]))
+                variants = variants_by_plan.get(ref) or [{
                     "planCode": p["planCode"],
                     "memory": "",
                     "storage": "",
@@ -1990,7 +2079,8 @@ class Commander:
                     row = {
                         **p,
                         **v,
-                        "id": self._target_key(p["planCode"], v.get("memory", ""), v.get("storage", "")),
+                        "categoryKey": category,
+                        "id": self._target_key(p["planCode"], v.get("memory", ""), v.get("storage", ""), category),
                         "ramGB": parse_ram_gb(v.get("memory", "")),
                         "diskTypes": disk_types(v.get("storage", "")),
                         "diskLabel": humanize_storage(v.get("storage", "")),
@@ -2001,8 +2091,15 @@ class Commander:
             with self.state_lock:
                 self.catalog = rows
                 self.catalog_updated_at = now_iso()
+                self.last_catalog_error = (
+                    "partial catalog failure: " + "; ".join(f"{k}: {v}" for k, v in category_errors.items())
+                    if category_errors else None
+                )
                 atomic_write_json(self.catalog_path, self.catalog)
-            self.log_event("CATALOG_REFRESH", note=f"{len(plans)} plans / {len(rows)} variants")
+            self.log_event(
+                "CATALOG_REFRESH",
+                note=f"categories={','.join(categories)} / {len(plans)} plans / {len(rows)} variants",
+            )
         except Exception as e:
             with self.state_lock:
                 self.last_catalog_error = str(e)
@@ -2017,9 +2114,10 @@ class Commander:
         plan = str(payload.get("planCode", "")).strip()
         memory = str(payload.get("memory", "")).strip()
         storage = str(payload.get("storage", "")).strip()
+        category = normalize_category_key(payload.get("category") or payload.get("categoryKey")) or "kimsufi"
         if not plan:
             raise ValueError("planCode is required")
-        tid = self._target_key(plan, memory, storage)
+        tid = self._target_key(plan, memory, storage, category)
 
         if bool(payload.get("autoOrder")):
             row = next((x for x in self.catalog if str(x.get("id", "")) == tid), None)
@@ -2035,6 +2133,7 @@ class Commander:
             t = self.targets.get(tid, {
                 "id": tid,
                 "planCode": plan,
+                "category": category,
                 "name": str(payload.get("name", plan)),
                 "memory": memory,
                 "storage": storage,
@@ -2060,6 +2159,7 @@ class Commander:
                 "priceMode": self.settings["orderDefaults"]["priceMode"],
                 "autoPay": bool(self.settings["orderDefaults"]["autoPay"]),
             })
+            t["category"] = category
             for k in ["name", "price", "watch", "autoOrder", "desiredQty", "orderPriority",
                       "budgetReserveOverride", "orderMemoryOption", "orderStorageOption",
                       "inheritPrice", "priceDuration", "priceMode", "autoPay"]:
@@ -3571,15 +3671,23 @@ class Commander:
         if bool(patch.get("autoOrderArmed")) and not self.storage_writable:
             raise ValueError("存储当前不可写；为避免无法持久化订单安全状态，自动下单总开关保持关闭。")
         allowed_top = {
-            "exe", "endpoint", "country", "category", "pollIntervalSeconds",
+            "exe", "endpoint", "country", "category", "categories", "pollIntervalSeconds",
             "catalogRefreshSeconds", "catalogWorkers", "autoOrderArmed",
             "orderDefaults", "budgetPolicy", "notifications", "dcStrategy",
         }
         patch = {k: v for k, v in patch.items() if k in allowed_top}
+        if "category" in patch and "categories" not in patch:
+            patch["categories"] = [patch["category"]]
+        catalog_scope_changed = False
         with self.state_lock:
             old_endpoint = str(self.settings.get("endpoint", ""))
             old_country = str(self.settings.get("country", ""))
+            old_categories = tuple(normalize_categories(self.settings.get("categories"), self.settings.get("category")))
             self.settings = deep_merge(self.settings, patch)
+            self.settings["categories"] = normalize_categories(
+                self.settings.get("categories"), self.settings.get("category", "kimsufi")
+            )
+            self.settings["category"] = self.settings["categories"][0]
             self.settings["pollIntervalSeconds"] = max(10, min(3600, int(self.settings.get("pollIntervalSeconds", 30))))
             self.settings["catalogRefreshSeconds"] = max(60, min(86400, int(self.settings.get("catalogRefreshSeconds", 900))))
             self.settings["catalogWorkers"] = max(1, min(8, int(self.settings.get("catalogWorkers", 4))))
@@ -3621,6 +3729,11 @@ class Commander:
             nt["events"] = [str(x) for x in nt.get("events", []) if str(x) in allowed_events]
             nt["silentEvents"] = [str(x) for x in nt.get("silentEvents", []) if str(x) in allowed_events]
             self.settings["notifications"] = nt
+            catalog_scope_changed = (
+                old_endpoint != str(self.settings.get("endpoint", ""))
+                or old_country != str(self.settings.get("country", ""))
+                or old_categories != tuple(self.settings.get("categories", []))
+            )
             if old_endpoint != str(self.settings.get("endpoint", "")) or old_country != str(self.settings.get("country", "")):
                 self.price_cache = {}
                 self.config_price_cache = {}
@@ -3629,6 +3742,8 @@ class Commander:
                 atomic_write_json(self.config_price_cache_path, self.config_price_cache)
                 atomic_write_json(self.ovh_pricing_cache_path, self.ovh_pricing_cache)
             atomic_write_json(self.settings_path, self.settings)
+        if catalog_scope_changed:
+            self.catalog_refresh_event.set()
         self.force_poll_event.set()
         self.invalidate_snapshot()
         return dict(self.settings)

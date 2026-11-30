@@ -4,6 +4,7 @@
 const $ = s => document.querySelector(s);
 const state = { data:null, analytics:null, replay:null, portfolioReplay:null, optimizer:null, filter:{ram:new Set(),disk:new Set()}, ui:{settingsInitialized:false,dirtySections:new Set(),stateRefresh:null,analyticsRefresh:null,lastStateError:'',pendingTargets:new Map()}, auth:{required:null,authenticated:false,role:'',capabilities:[],baseToken:'',adminToken:'',waitPromise:null,waitResolve:null,dialogMandatory:false,storedTokenInvalid:false,adminAvailable:false,authMode:'',elevationPromise:null,elevationResolve:null,elevationReject:null,elevationContext:null} };
 const diskLabels = {nvme:'NVMe',ssd:'SATA SSD',hdd:'HDD',other:'Other'};
+const categoryLabels = {kimsufi:'Kimsufi',soyoustart:'So you Start',rise:'Rise'};
 const notificationEventLabels = {
   AVAILABLE:'库存出现', DC_CHANGE:'机房变化', SOLD_OUT:'售罄', ORDER_SUCCESS:'下单成功',
   ORDER_MISS:'库存竞争失败', ORDER_REVIEW:'需要复核', BUDGET_BLOCKED:'预算阻止',
@@ -464,12 +465,14 @@ function buildFilterControls(){
 }
 
 function filteredRows(){
-  const q=$('#search').value.trim().toLowerCase(), sf=$('#stockFilter').value, of=$('#orderabilityFilter').value;
+  const q=$('#search').value.trim().toLowerCase(), cf=$('#categoryFilter').value, sf=$('#stockFilter').value, of=$('#orderabilityFilter').value;
   const pmin=$('#priceMin').value===''?null:n($('#priceMin').value), pmax=$('#priceMax').value===''?null:n($('#priceMax').value);
   const diskMode=$('#diskMode').value;
   return (state.data.catalog||[]).filter(r=>{
-    const text=`${r.name} ${r.planCode} ${r.memory} ${r.storage} ${r.diskLabel}`.toLowerCase();
+    const category=r.categoryKey||'kimsufi';
+    const text=`${r.name} ${r.planCode} ${r.category||''} ${categoryLabels[category]||category} ${r.memory} ${r.storage} ${r.diskLabel}`.toLowerCase();
     if(q&&!text.includes(q))return false;
+    if(cf!=='all'&&category!==cf)return false;
     const isAvail=r.status==='available' && (r.datacenters||[]).length>0;
     if(sf==='available'&&!isAvail)return false;
     if(sf==='unavailable'&&isAvail)return false;
@@ -502,7 +505,7 @@ function renderTable(){
     const review=t?.review;
     const status=review?'REVIEW':(t?.completedQty>=t?.desiredQty&&t?.autoOrder?'完成':(t?.lastState||'—'));
     return `<tr>
-      <td><strong>${esc(r.name)}</strong><div class="mono muted">${esc(r.planCode)}</div></td>
+      <td><strong>${esc(r.name)}</strong><div class="mono muted">${esc(categoryLabels[r.categoryKey||'kimsufi']||r.category||'Kimsufi')} · ${esc(r.planCode)}</div></td>
       <td>${esc(r.memoryLabel||r.memory||'—')}<div class="mono muted">${esc(r.memory||'')}</div></td>
       <td>${esc(r.diskLabel||r.storage||'—')}<div class="mono muted">${esc(r.storage||'')}</div></td>
       <td>${monthlyPriceHtml(r)}</td>
@@ -546,7 +549,7 @@ async function openDiagnostics(id){
 async function toggleTarget(id,field,value){
   const row=state.data.catalog.find(x=>x.id===id); if(!row)return;
   const t=targetFor(row);
-  const payload={planCode:row.planCode,name:row.name,memory:row.memory,storage:row.storage,price:row.price};
+  const payload={planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price};
   payload.watch=t?.watch||false; payload.autoOrder=t?.autoOrder||false; payload.desiredQty=t?.desiredQty||1;
   payload[field]=value;
   if(field==='autoOrder'&&value)payload.watch=true;
@@ -567,7 +570,7 @@ async function updateQty(id,value){
   const desiredQty=Math.max(1,Math.min(50,Math.floor(n(value,1))));
   setTargetPending(id,{desiredQty}); renderTable();
   try{
-    const result=await api('/api/target','POST',{planCode:row.planCode,name:row.name,memory:row.memory,storage:row.storage,price:row.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty});
+    const result=await api('/api/target','POST',{planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty});
     if(result?.target)state.data.targets[id]=result.target;
     await refreshState(false);
   }catch(e){clearTargetPending(id);toast(e.message);await refreshState(false)}
@@ -577,7 +580,7 @@ async function updatePriority(id,value){
   const p=Math.max(0,Math.min(100,Math.floor(n(value,50))));
   setTargetPending(id,{orderPriority:p}); renderTable();
   try{
-    const result=await api('/api/target','POST',{planCode:row.planCode,name:row.name,memory:row.memory,storage:row.storage,price:row.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty:t.desiredQty,orderPriority:p,budgetReserveOverride:t.budgetReserveOverride||0});
+    const result=await api('/api/target','POST',{planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty:t.desiredQty,orderPriority:p,budgetReserveOverride:t.budgetReserveOverride||0});
     if(result?.target)state.data.targets[id]=result.target;
     await refreshState(false);
   }catch(e){clearTargetPending(id);toast(e.message);await refreshState(false)}
@@ -629,6 +632,8 @@ function renderSettings(force=false){
 
   if(force||initial||!sectionDirty('runtime')){
     $('#exePath').value=s.exe||''; $('#endpoint').value=s.endpoint; $('#country').value=s.country;
+    const categories=new Set(s.categories||[s.category||'kimsufi']);
+    document.querySelectorAll('.category-setting').forEach(x=>{x.checked=categories.has(x.value)});
     $('#pollInterval').value=s.pollIntervalSeconds; $('#catalogInterval').value=s.catalogRefreshSeconds;
     $('#priceDuration').value=s.orderDefaults.priceDuration||''; $('#priceMode').value=s.orderDefaults.priceMode||'';
     renderGlobalPaymentProfiles(s.orderDefaults.priceDuration||'',s.orderDefaults.priceMode||'');
@@ -790,7 +795,7 @@ async function saveAdvanced(){
   const patch={orderPriority:Math.max(0,Math.min(100,Math.floor(n($('#targetPriority').value,50)))),budgetReserveOverride:Math.max(0,n($('#targetBudgetReserve').value,0)),orderMemoryOption:$('#orderMemoryOption').value.trim(),orderStorageOption:$('#orderStorageOption').value.trim(),inheritPrice:inherit,priceDuration:duration,priceMode:mode,autoPay:$('#targetAutoPay').checked};
   setTargetPending(id,patch);
   try{
-    const result=await api('/api/target','POST',{planCode:t.planCode,name:t.name,memory:t.memory,storage:t.storage,price:t.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty:t.desiredQty,...patch});
+    const result=await api('/api/target','POST',{planCode:t.planCode,category:t.category||'kimsufi',name:t.name,memory:t.memory,storage:t.storage,price:t.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty:t.desiredQty,...patch});
     if(result?.target)state.data.targets[id]=result.target;
     $('#advancedDialog').close(); await refreshState(true); toast('高级设置已保存');
   }catch(e){clearTargetPending(id);toast(e.message);await refreshState(false)}
@@ -1061,9 +1066,9 @@ async function refreshState(rebuild=true,forceSettings=false){
   try{return await task}finally{if(state.ui.stateRefresh===task)state.ui.stateRefresh=null}
 }
 
-$('#search').addEventListener('input',renderTable); $('#stockFilter').addEventListener('change',renderTable); $('#orderabilityFilter').addEventListener('change',renderTable);
+$('#search').addEventListener('input',renderTable); $('#categoryFilter').addEventListener('change',renderTable); $('#stockFilter').addEventListener('change',renderTable); $('#orderabilityFilter').addEventListener('change',renderTable);
 $('#priceMin').addEventListener('input',renderTable); $('#priceMax').addEventListener('input',renderTable); $('#diskMode').addEventListener('change',renderTable);
-$('#resetFilters').addEventListener('click',()=>{$('#search').value='';$('#stockFilter').value='all';$('#orderabilityFilter').value='all';$('#priceMin').value='';$('#priceMax').value='';state.filter.ram.clear();state.filter.disk.clear();buildFilterControls();renderTable()});
+$('#resetFilters').addEventListener('click',()=>{$('#search').value='';$('#categoryFilter').value='all';$('#stockFilter').value='all';$('#orderabilityFilter').value='all';$('#priceMin').value='';$('#priceMax').value='';state.filter.ram.clear();state.filter.disk.clear();buildFilterControls();renderTable()});
 $('#refreshCatalog').addEventListener('click',async()=>{await api('/api/catalog/refresh','POST',{});toast('已请求刷新目录');setTimeout(()=>refreshState(true),800)});
 $('#pollNow').addEventListener('click',async()=>{await api('/api/poll','POST',{});toast('已请求立即轮询');setTimeout(()=>refreshState(false),700)});
 $('#globalArm').addEventListener('change',async e=>{
@@ -1128,15 +1133,19 @@ $('#saveBudget').addEventListener('click',async()=>{
 $('#saveSettings').addEventListener('click',async()=>{
   try{
     const oldEndpoint=state.data?.settings?.endpoint,oldCountry=state.data?.settings?.country;
+    const oldCategories=(state.data?.settings?.categories||[state.data?.settings?.category||'kimsufi']).join(',');
     const hadProfiles=(state.data?.paymentProfiles?.cachedPlanCount||0)>0;
     const newEndpoint=$('#endpoint').value,newCountry=$('#country').value.trim().toUpperCase();
-    const result=await api('/api/settings','POST',{exe:$('#exePath').value.trim(),endpoint:newEndpoint,country:newCountry,pollIntervalSeconds:n($('#pollInterval').value,30),catalogRefreshSeconds:n($('#catalogInterval').value,900),orderDefaults:{priceDuration:$('#priceDuration').value.trim(),priceMode:$('#priceMode').value.trim(),autoPay:$('#autoPay').checked,catalogMonthlyPriceCap:n($('#orderPriceCap').value,0)}},12000);
+    const newCategories=[...document.querySelectorAll('.category-setting:checked')].map(x=>x.value);
+    if(!newCategories.length){toast('至少选择一个 OVH Eco 产品系列');return}
+    const result=await api('/api/settings','POST',{exe:$('#exePath').value.trim(),endpoint:newEndpoint,country:newCountry,categories:newCategories,pollIntervalSeconds:n($('#pollInterval').value,30),catalogRefreshSeconds:n($('#catalogInterval').value,900),orderDefaults:{priceDuration:$('#priceDuration').value.trim(),priceMode:$('#priceMode').value.trim(),autoPay:$('#autoPay').checked,catalogMonthlyPriceCap:n($('#orderPriceCap').value,0)}},12000);
     applySavedSettings(result,'runtime');
     if(oldEndpoint===newEndpoint&&oldCountry===newCountry&&hadProfiles){
       try{await api('/api/prices/config-scan','POST',{force:true},180000)}catch(e){toast('运行参数已保存；配置价格刷新失败：'+e.message)}
     }
     setTimeout(()=>{void refreshState(true)},1200);
-    toast(oldEndpoint!==newEndpoint||oldCountry!==newCountry?'运行参数已保存；Endpoint/Country 已变化，请重新扫描付款组合':'运行参数已保存');
+    const scopeChanged=oldEndpoint!==newEndpoint||oldCountry!==newCountry||oldCategories!==newCategories.join(',');
+    toast(scopeChanged?'运行参数已保存；产品目录范围已变化，正在刷新目录':'运行参数已保存');
   }catch(e){toast(e.message)}
 });
 $('#saveAdvanced').addEventListener('click',saveAdvanced);
