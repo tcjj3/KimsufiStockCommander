@@ -591,8 +591,26 @@ function renderStatus(){
   const arm=$('#globalArm'); arm.checked=!!s.autoOrderArmed; arm.closest('.arm-switch').classList.toggle('armed',arm.checked);
   const bp=s.budgetPolicy||{}, autoPay=!!s.orderDefaults?.autoPay;
   const finiteBudgetSafe=!autoPay||bp.requireFiniteForAutoPay===false||(!!bp.enabled&&Number(bp.totalLimit||0)>0);
+  const caps=rt.cliCapabilities||{}, multi=caps.multiCategoryStatus||'not_probed';
+  const multiSelected=(s.categories||[s.category||'kimsufi']).some(x=>x!=='kimsufi');
+  let cliClass=rt.cliFound?'good':'bad', cliText=rt.cliFound?'CLI ✓':'CLI ✕';
+  if(rt.cliFound){
+    const ver=caps.version?(' '+caps.version):(caps.status==='not_probed'?'':' 版本未知');
+    if(caps.status==='incompatible'||multi==='unsupported'){
+      cliClass='bad'; cliText=`CLI${ver} · 能力不兼容`;
+    }else if(multi==='known_old'){
+      cliClass=multiSelected?'bad':'warn'; cliText=`CLI${ver} · 多系列需 ≥1.3.0`;
+    }else if(multi==='unknown_version'){
+      cliClass='warn'; cliText='CLI 版本未知 · 多系列能力已探测';
+    }else if(multi==='trusted'){
+      cliClass='good'; cliText=`CLI${ver} · Multi-category ✓`;
+    }else{
+      cliClass='warn'; cliText=`CLI${ver||''} · 能力待探测`;
+    }
+  }
+  const cliTitle=(caps.errors||[]).join(' | ')||caps.versionText||'';
   $('#statusStrip').innerHTML=[
-    `<div class="badge ${rt.cliFound?'good':'bad'}">CLI ${rt.cliFound?'✓':'✕'}</div>`,
+    `<div class="badge ${cliClass}" title="${esc(cliTitle)}">${esc(cliText)}</div>`,
     `<div class="badge ${rt.authReady?'good':'warn'}">OVH 凭证 ${rt.authReady?'✓':'缺 '+rt.missingCredentials.join(', ')}</div>`,
     `<div class="badge ${rt.catalogRefreshing?'warn':'good'}">目录 ${rt.catalogRefreshing?'刷新中':'已缓存'}</div>`,
     `<div class="badge">目录时间 ${esc(fmtTime(rt.catalogUpdatedAt))}</div>`,
@@ -1132,19 +1150,21 @@ $('#saveBudget').addEventListener('click',async()=>{
 });
 $('#saveSettings').addEventListener('click',async()=>{
   try{
+    const oldExe=state.data?.settings?.exe||'';
     const oldEndpoint=state.data?.settings?.endpoint,oldCountry=state.data?.settings?.country;
     const oldCategories=(state.data?.settings?.categories||[state.data?.settings?.category||'kimsufi']).join(',');
     const hadProfiles=(state.data?.paymentProfiles?.cachedPlanCount||0)>0;
+    const newExe=$('#exePath').value.trim();
     const newEndpoint=$('#endpoint').value,newCountry=$('#country').value.trim().toUpperCase();
     const newCategories=[...document.querySelectorAll('.category-setting:checked')].map(x=>x.value);
     if(!newCategories.length){toast('至少选择一个 OVH Eco 产品系列');return}
-    const result=await api('/api/settings','POST',{exe:$('#exePath').value.trim(),endpoint:newEndpoint,country:newCountry,categories:newCategories,pollIntervalSeconds:n($('#pollInterval').value,30),catalogRefreshSeconds:n($('#catalogInterval').value,900),orderDefaults:{priceDuration:$('#priceDuration').value.trim(),priceMode:$('#priceMode').value.trim(),autoPay:$('#autoPay').checked,catalogMonthlyPriceCap:n($('#orderPriceCap').value,0)}},12000);
+    const result=await api('/api/settings','POST',{exe:newExe,endpoint:newEndpoint,country:newCountry,categories:newCategories,pollIntervalSeconds:n($('#pollInterval').value,30),catalogRefreshSeconds:n($('#catalogInterval').value,900),orderDefaults:{priceDuration:$('#priceDuration').value.trim(),priceMode:$('#priceMode').value.trim(),autoPay:$('#autoPay').checked,catalogMonthlyPriceCap:n($('#orderPriceCap').value,0)}},12000);
     applySavedSettings(result,'runtime');
-    if(oldEndpoint===newEndpoint&&oldCountry===newCountry&&oldCategories===newCategories.join(',')&&hadProfiles){
+    if(oldExe===newExe&&oldEndpoint===newEndpoint&&oldCountry===newCountry&&oldCategories===newCategories.join(',')&&hadProfiles){
       try{await api('/api/prices/config-scan','POST',{force:true},180000)}catch(e){toast('运行参数已保存；配置价格刷新失败：'+e.message)}
     }
     setTimeout(()=>{void refreshState(true)},1200);
-    const scopeChanged=oldEndpoint!==newEndpoint||oldCountry!==newCountry||oldCategories!==newCategories.join(',');
+    const scopeChanged=oldExe!==newExe||oldEndpoint!==newEndpoint||oldCountry!==newCountry||oldCategories!==newCategories.join(',');
     toast(scopeChanged?'运行参数已保存；产品目录范围已变化，正在刷新目录':'运行参数已保存');
   }catch(e){toast(e.message)}
 });

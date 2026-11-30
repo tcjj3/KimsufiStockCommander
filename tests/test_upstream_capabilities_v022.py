@@ -81,3 +81,8 @@ with tempfile.TemporaryDirectory() as td:
     assert c.non_kimsufi_cli_block_reason() == ""
 
 print("v0.22 upstream capability probe regression: OK")
+
+js = (root / "ui" / "app.js").read_text(encoding="utf-8")
+assert "cliCapabilities" in js
+assert "多系列需 ≥1.3.0" in js
+assert "Multi-category ✓" in js
