@@ -86,3 +86,29 @@ js = (root / "ui" / "app.js").read_text(encoding="utf-8")
 assert "cliCapabilities" in js
 assert "多系列需 ≥1.3.0" in js
 assert "Multi-category ✓" in js
+
+
+# Bounded environment audit must never cross the checkout/auth/account boundary.
+with tempfile.TemporaryDirectory() as td:
+    r = Path(td)
+    (r / "ui").mkdir()
+    c = mod.Commander(r, demo=True)
+    c.settings["categories"] = ["kimsufi", "soyoustart", "rise"]
+    c._perform_single_order = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("audit must never checkout"))
+    report = c.eco_compatibility_audit(sample_per_category=1)
+    assert report["status"] in {"ok", "warnings"}, report
+    assert report["safety"]["checkoutAttempted"] is False
+    assert report["safety"]["authenticatedRequestsUsed"] is False
+    assert report["safety"]["accountCartAssigned"] is False
+    assert report["summary"]["categoriesRequested"] == 3
+    assert report["summary"]["samplesChecked"] == 3
+    assert {x["category"] for x in report["categoryResults"]} == {"kimsufi", "soyoustart", "rise"}
+    for category in report["categoryResults"]:
+        assert category["planCount"] >= 1
+        assert len(category["samples"]) == 1
+        sample = category["samples"][0]
+        assert sample["status"] == "ok", sample
+        assert sample["pricing"]["priceProfileCount"] >= 1
+        assert sample["requiredConfigurations"]["safeForUnattended"] is True
+
+print("v0.22 Eco compatibility audit regression: OK")

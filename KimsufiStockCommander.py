@@ -3283,6 +3283,307 @@ class Commander:
                 "planPrices":pricing.get("prices",[]),"monthlyEstimate":monthly,"periodEstimate":period,
                 "orderability":self.catalog_row_orderability(row)}
 
+    def eco_compatibility_audit(
+        self, *, categories: list[str] | None = None, sample_per_category: int = 1
+    ) -> dict[str, Any]:
+        """Run a bounded, non-checkout compatibility audit against the live environment.
+
+        Safety boundary:
+        - no OVH credentials are read;
+        - no cart is assigned to an account;
+        - no checkout/payment endpoint is called;
+        - anonymous public carts may be created to inspect Eco prices/options and
+          required configurations, matching upstream's own read/diagnostic flow.
+        """
+        selected = normalize_categories(
+            categories if categories is not None else self.settings.get("categories"),
+            self.settings.get("category", "kimsufi"),
+        )
+        sample_n = max(1, min(3, int(sample_per_category or 1)))
+        caps = self.probe_cli_capabilities(force=True)
+        report: dict[str, Any] = {
+            "kind": "ovh-eco-compatibility-audit",
+            "time": now_iso(),
+            "commanderVersion": APP_VERSION,
+            "endpoint": str(self.settings.get("endpoint", "")),
+            "country": str(self.settings.get("country", "")),
+            "categories": selected,
+            "samplePerCategory": sample_n,
+            "cli": caps,
+            "safety": {
+                "checkoutAttempted": False,
+                "authenticatedRequestsUsed": False,
+                "accountCartAssigned": False,
+                "autoOrderStateChanged": False,
+                "anonymousPublicCartsMayBeCreated": True,
+                "operationalCachesMayBeWarmed": True,
+            },
+            "categoryResults": [],
+            "summary": {
+                "categoriesRequested": len(selected),
+                "categoriesOk": 0,
+                "categoriesPartial": 0,
+                "categoriesBlocked": 0,
+                "categoriesError": 0,
+                "plansSeen": 0,
+                "samplesChecked": 0,
+                "samplesOk": 0,
+                "samplesWarn": 0,
+                "samplesError": 0,
+            },
+        }
+
+        sample_refs: list[tuple[str, dict[str, Any]]] = []
+        for category in selected:
+            item: dict[str, Any] = {
+                "category": category,
+                "displayName": CATEGORY_LABELS.get(category, category),
+                "status": "pending",
+                "listExitCode": None,
+                "planCount": 0,
+                "availablePlanCount": 0,
+                "samples": [],
+                "errors": [],
+            }
+            if category != "kimsufi":
+                reason = self.non_kimsufi_cli_block_reason()
+                if reason:
+                    item["status"] = "blocked"
+                    item["errors"].append(reason)
+                    report["summary"]["categoriesBlocked"] += 1
+                    report["categoryResults"].append(item)
+                    continue
+
+            try:
+                r = self.run_cli(self.list_command(category), timeout=90)
+                item["listExitCode"] = int(r.code)
+                plans = parse_list_output(r.output)
+                if r.code not in (0, 1):
+                    raise RuntimeError(f"list failed ({r.code}): {r.output[-1200:]}")
+                if not plans:
+                    raise RuntimeError(f"list returned no parseable plans (exit={r.code})")
+                item["planCount"] = len(plans)
+                item["availablePlanCount"] = sum(1 for p in plans if p.get("status") == "available")
+                report["summary"]["plansSeen"] += len(plans)
+
+                # Deterministic sample: prefer one currently available plan, then
+                # sold-out plans, then fill by planCode. This exercises both paths
+                # without turning the audit into a full catalog stress test.
+                ordered: list[dict[str, Any]] = []
+                available = sorted(
+                    (p for p in plans if p.get("status") == "available"),
+                    key=lambda p: str(p.get("planCode", "")),
+                )
+                unavailable = sorted(
+                    (p for p in plans if p.get("status") != "available"),
+                    key=lambda p: str(p.get("planCode", "")),
+                )
+                if available:
+                    ordered.append(available[0])
+                if unavailable and len(ordered) < sample_n:
+                    ordered.append(unavailable[0])
+                for p in sorted(plans, key=lambda p: str(p.get("planCode", ""))):
+                    if len(ordered) >= sample_n:
+                        break
+                    if all(str(x.get("planCode")) != str(p.get("planCode")) for x in ordered):
+                        ordered.append(p)
+                for p in ordered[:sample_n]:
+                    sample_refs.append((category, dict(p)))
+                    item["samples"].append({
+                        "planCode": str(p.get("planCode", "")),
+                        "name": str(p.get("name", "")),
+                        "catalogStatus": str(p.get("status", "")),
+                        "catalogDatacenters": list(p.get("datacenters", []) or []),
+                        "status": "pending",
+                    })
+                item["status"] = "pending_samples"
+            except Exception as e:
+                item["status"] = "error"
+                item["errors"].append(f"{type(e).__name__}: {e}")
+                report["summary"]["categoriesError"] += 1
+            report["categoryResults"].append(item)
+
+        plans_to_price = sorted(set(str(p.get("planCode", "")) for _, p in sample_refs if p.get("planCode")))
+        pricing_errors = self.refresh_public_pricing(plans_to_price, force=True) if plans_to_price else {}
+        catalog_errors = self.refresh_catalog_option_metadata(plans_to_price, force=True) if plans_to_price else {}
+
+        category_index = {
+            str(x.get("category")): x for x in report["categoryResults"] if isinstance(x, dict)
+        }
+        for category, plan_row in sample_refs:
+            plan = str(plan_row.get("planCode", ""))
+            cat_result = category_index[category]
+            sample = next(
+                (x for x in cat_result["samples"] if str(x.get("planCode")) == plan),
+                None,
+            )
+            if sample is None:
+                continue
+            report["summary"]["samplesChecked"] += 1
+            sample_errors: list[str] = []
+            sample_warnings: list[str] = []
+
+            try:
+                check = self.run_cli(self.check_command(plan), timeout=90)
+                variants = parse_check_output(check.output)
+                if check.code not in (0, 1) and not variants:
+                    sample_errors.append(f"check failed ({check.code}): {check.output[-800:]}")
+                sample["availability"] = {
+                    "exitCode": int(check.code),
+                    "variantCount": len(variants),
+                    "availableVariantCount": sum(1 for v in variants if v.get("status") == "available"),
+                    "sampleVariants": [
+                        {
+                            "memory": str(v.get("memory", "")),
+                            "storage": str(v.get("storage", "")),
+                            "status": str(v.get("status", "")),
+                            "datacenters": list(v.get("datacenters", []) or []),
+                        }
+                        for v in variants[:3]
+                    ],
+                }
+            except Exception as e:
+                variants = []
+                sample_errors.append(f"availability: {type(e).__name__}: {e}")
+
+            try:
+                config = self.preflight_order_configurations(plan) if category != "kimsufi" else None
+                if config is None:
+                    rr = self.run_cli(self.order_list_configurations_command(plan), timeout=90)
+                    if rr.code != 0:
+                        config = {
+                            "status": "error", "safe": False,
+                            "reason": f"list-configurations failed ({rr.code}): {rr.output[-800:]}",
+                            "manualConfigurations": {},
+                        }
+                    else:
+                        all_cfg = parse_required_configurations_output(rr.output)
+                        manual_cfg = {
+                            label: values for label, values in all_cfg.items()
+                            if label not in {"dedicated_datacenter", "region"}
+                        }
+                        config = {
+                            "status": "manual_required" if manual_cfg else "safe",
+                            "safe": not bool(manual_cfg),
+                            "reason": ("interactive_required:" + ",".join(sorted(manual_cfg))) if manual_cfg else "ok",
+                            "manualConfigurations": manual_cfg,
+                            "allConfigurations": all_cfg,
+                        }
+                sample["requiredConfigurations"] = {
+                    "status": str(config.get("status", "")),
+                    "safeForUnattended": bool(config.get("safe")),
+                    "reason": str(config.get("reason", "")),
+                    "manualConfigurations": dict(config.get("manualConfigurations", {}) or {}),
+                }
+                if not config.get("safe"):
+                    sample_warnings.append("required configuration needs manual selection")
+            except Exception as e:
+                sample_errors.append(f"requiredConfigurations: {type(e).__name__}: {e}")
+
+            if plan in pricing_errors:
+                sample_errors.append("pricing: " + str(pricing_errors[plan]))
+            else:
+                try:
+                    pricing = self.public_pricing(plan, force=False)
+                    mandatory = [x for x in (pricing.get("options", []) or []) if x.get("mandatory")]
+                    families = sorted(set(str(x.get("family", "")) for x in mandatory if x.get("family")))
+                    sample["pricing"] = {
+                        "status": "ok",
+                        "priceProfileCount": len(pricing.get("prices", []) or []),
+                        "mandatoryOptionCount": len(mandatory),
+                        "mandatoryOptionFamilies": families,
+                        "source": str(pricing.get("source", "")),
+                    }
+                except Exception as e:
+                    sample_errors.append(f"pricing: {type(e).__name__}: {e}")
+
+            if plan in catalog_errors:
+                sample_warnings.append("catalog options: " + str(catalog_errors[plan]))
+            else:
+                try:
+                    meta = self.catalog_option_metadata(plan, force=False)
+                    fam = dict(meta.get("families", {}) or {})
+                    sample["catalogOptions"] = {
+                        "status": "ok",
+                        "families": {
+                            str(k): {
+                                "count": len(v) if isinstance(v, list) else 0,
+                                "defaultCount": sum(
+                                    1 for x in v if isinstance(x, dict) and x.get("default")
+                                ) if isinstance(v, list) else 0,
+                            }
+                            for k, v in fam.items()
+                        },
+                    }
+                except Exception as e:
+                    sample_warnings.append(f"catalog options: {type(e).__name__}: {e}")
+
+            orderability_samples: list[dict[str, Any]] = []
+            for variant in variants[:3]:
+                row = {
+                    **plan_row,
+                    **variant,
+                    "categoryKey": category,
+                    "id": self._target_key(
+                        plan,
+                        str(variant.get("memory", "")),
+                        str(variant.get("storage", "")),
+                        category,
+                    ),
+                }
+                try:
+                    state = self.catalog_row_orderability(row)
+                    orderability_samples.append({
+                        "memory": str(variant.get("memory", "")),
+                        "storage": str(variant.get("storage", "")),
+                        "status": str(state.get("status", "")),
+                        "reason": str(state.get("reason", "")),
+                        "missingFamilies": list(state.get("missingFamilies", []) or []),
+                    })
+                except Exception as e:
+                    orderability_samples.append({
+                        "memory": str(variant.get("memory", "")),
+                        "storage": str(variant.get("storage", "")),
+                        "status": "error",
+                        "reason": f"{type(e).__name__}: {e}",
+                        "missingFamilies": [],
+                    })
+            sample["orderabilitySamples"] = orderability_samples
+            sample["errors"] = sample_errors
+            sample["warnings"] = sample_warnings
+            if sample_errors:
+                sample["status"] = "error"
+                report["summary"]["samplesError"] += 1
+            elif sample_warnings:
+                sample["status"] = "warning"
+                report["summary"]["samplesWarn"] += 1
+            else:
+                sample["status"] = "ok"
+                report["summary"]["samplesOk"] += 1
+
+        for item in report["categoryResults"]:
+            if item.get("status") in {"blocked", "error"}:
+                continue
+            samples = list(item.get("samples", []) or [])
+            if any(x.get("status") == "error" for x in samples):
+                item["status"] = "partial"
+                report["summary"]["categoriesPartial"] += 1
+            elif any(x.get("status") == "warning" for x in samples):
+                item["status"] = "partial"
+                report["summary"]["categoriesPartial"] += 1
+            else:
+                item["status"] = "ok"
+                report["summary"]["categoriesOk"] += 1
+
+        summary = report["summary"]
+        if summary["categoriesError"] or summary["categoriesBlocked"] or summary["samplesError"]:
+            report["status"] = "issues"
+        elif summary["categoriesPartial"] or summary["samplesWarn"]:
+            report["status"] = "warnings"
+        else:
+            report["status"] = "ok"
+        return report
+
     def scan_configuration_prices(self, *, force: bool = True) -> dict[str, Any]:
         if not self.catalog:
             if self.catalog_refreshing:
@@ -5871,6 +6172,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/prices/scan": "pricing:scan",
                     "/api/prices/config-scan": "pricing:scan",
                     "/api/pricing/diagnostics": "pricing:read",
+                    "/api/diagnostics/eco-compat": "pricing:read",
                     "/api/target/clear-review": "orders:control",
                 }
                 cap = post_caps.get(p.path, "state:read")
@@ -5911,6 +6213,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(self.commander.scan_configuration_prices(force=bool(payload.get("force", True))))
             elif p.path == "/api/pricing/diagnostics":
                 self._send_json(self.commander.pricing_diagnostics(str(payload.get("id", "")), force=bool(payload.get("force", False))))
+            elif p.path == "/api/diagnostics/eco-compat":
+                raw_categories = payload.get("categories")
+                categories = raw_categories if isinstance(raw_categories, list) else None
+                self._send_json(self.commander.eco_compatibility_audit(
+                    categories=categories,
+                    sample_per_category=int(payload.get("samplePerCategory", 1) or 1),
+                ))
             elif p.path == "/api/target/clear-review":
                 self._send_json({"target": self.commander.clear_review(str(payload.get("id", "")))})
             else:
