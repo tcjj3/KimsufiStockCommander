@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory() as td:
     c.settings["budgetPolicy"]["totalLimit"] = 1000.0
     c.settings["orderDefaults"]["priceDuration"] = "P1M"
     c.settings["orderDefaults"]["priceMode"] = "default"
+    c.settings["dcStrategy"]["mode"] = "any"
     c.product_catalogs["vps"] = [{
         "id":"vps|vps-demo","productFamily":"vps","planCode":"vps-demo","name":"VPS Demo",
         "monthlyPrice":5.0,"currency":"EUR","osChoices":["Debian 13"],

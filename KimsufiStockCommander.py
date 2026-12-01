@@ -4970,7 +4970,7 @@ class Commander:
             # From this point the cart becomes account-bound. Any later failure is
             # treated as transaction-ambiguous and must enter REVIEW.
             stage = "assign"
-            self._ovh_signed_json("POST", f"/order/cart/{cart_id}/assign", body={})
+            self._ovh_signed_json("POST", f"/order/cart/{cart_id}/assign")
             stage = "payment_method"
             payment_methods = self._ovh_signed_json("GET", "/me/payment/method", query={"default": "true"})
             ids = payment_methods if isinstance(payment_methods, list) else []
@@ -4978,7 +4978,7 @@ class Commander:
                 raise RuntimeError("OVH account has no default payment method")
 
             stage = "checkout"
-            checkout = self._ovh_signed_json("POST", f"/order/cart/{cart_id}/checkout", body={})
+            checkout = self._ovh_signed_json("POST", f"/order/cart/{cart_id}/checkout")
             order_id = (checkout or {}).get("orderId")
             if not order_id:
                 raise RuntimeError(f"VPS checkout returned no orderId: {checkout!r}")
