@@ -478,6 +478,24 @@
     <p class="hint">OVH_APP_KEY / OVH_APP_SECRET / OVH_CONSUMER_KEY 只从服务器进程环境变量读取，不写入浏览器或配置文件。“配置月租价格上限”按 P1M/default 的精确配置月价做初筛；如果配置月价未知且启用了上限，自动下单会保守阻止。预算预检和主表周期价都使用同一套 OVH public cart API 原始价格模型。价格均为未税估算，setup fee/其他一次性费用若 CLI 未暴露，不纳入该数值，需由固定/百分比预算缓冲覆盖。</p>
   </section>
 
+  <dialog id="baremetalTargetDialog">
+    <form method="dialog" class="dialog-card">
+      <div class="panel-head"><h2>标准 Bare Metal 监控 / 自动抢购目标</h2><button value="cancel" class="secondary">关闭</button></div>
+      <input id="baremetalTargetId" type="hidden">
+      <div class="grid">
+        <label>Plan<input id="baremetalTargetPlanLabel" type="text" disabled></label>
+        <label>精确配置<input id="baremetalTargetConfig" type="text" disabled></label>
+        <label>操作系统<select id="baremetalTargetOs"></select></label>
+        <label>目标数量<input id="baremetalTargetQty" type="number" min="1" max="50" value="1"></label>
+        <label>优先级<input id="baremetalTargetPriority" type="number" min="0" max="100" value="50"></label>
+        <label class="checkbox-line"><input id="baremetalTargetWatch" type="checkbox" checked> 监控库存</label>
+        <label class="checkbox-line"><input id="baremetalTargetAuto" type="checkbox"> 自动下单</label>
+      </div>
+      <p class="hint">按 availability 的精确 memory/storage 配置监控。自动下单会解析对应 cart option，并补齐其它唯一可判定的 mandatory family；若 mandatory option 存在等价歧义则 fail-closed。</p>
+      <div class="dialog-actions"><button id="saveBaremetalTarget" type="button" class="primary" data-admin-action="保存 Bare Metal 抢购目标">保存 Bare Metal 目标</button></div>
+    </form>
+  </dialog>
+
   <dialog id="vpsTargetDialog">
     <form method="dialog" class="dialog-card">
       <div class="panel-head"><h2>VPS 监控 / 自动抢购目标</h2><button value="cancel" class="secondary">关闭</button></div>

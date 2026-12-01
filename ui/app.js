@@ -615,7 +615,9 @@ function renderProductCatalogs(){
       <td><strong>${esc(r.name||r.planCode)}</strong><div class="mono muted">${esc(r.range?`${r.range} · ${r.planCode}`:r.planCode)}</div></td>
       <td>${config}</td><td>${price}</td><td>${esc(dcs)}</td>
       <td><span class="orderability ${['available','in_stock'].includes(r.status)?'yes':(r.status==='orderable'?'ghost':'unknown')}">${esc(r.status||'unknown')}</span>${err?`<div class="ghost-note">${esc(err)}</div>`:''}</td>
-      <td>${family==='vps'?`<button class="vps-target-btn" data-plan="${esc(r.planCode)}">监控 / 抢购</button>`:'<span class="muted">读层</span>'}</td>
+      <td>${family==='vps'
+        ?`<button class="vps-target-btn" data-plan="${esc(r.planCode)}">监控 / 抢购</button>`
+        :(family==='baremetalServers'?`<button class="baremetal-target-btn" data-id="${esc(r.id)}">监控 / 抢购</button>`:'<span class="muted">读层</span>')}</td>
     </tr>`;
   }).join(''):'<tr><td colspan="6" class="muted">暂无附加产品目录。请在运行参数启用 VPS / 标准 Bare Metal。</td></tr>';
   const errors=rt.productCatalogErrors||{};
@@ -624,8 +626,22 @@ function renderProductCatalogs(){
   if(rows.length>shown.length)notes.push(`UI 仅显示前 ${shown.length}/${rows.length} 行；后端缓存保留全部结果。`);
   $('#productCatalogNote').textContent=notes.join(' ');
   document.querySelectorAll('.vps-target-btn').forEach(b=>b.addEventListener('click',()=>openVpsTarget(b.dataset.plan)));
+  document.querySelectorAll('.baremetal-target-btn').forEach(b=>b.addEventListener('click',()=>openBaremetalTarget(b.dataset.id)));
 }
 
+
+function openBaremetalTarget(rowId){
+  const row=(state.data?.productCatalogs?.baremetalServers||[]).find(x=>x.id===rowId); if(!row)return;
+  const t=state.data?.targets?.[rowId]||{};
+  $('#baremetalTargetId').value=rowId; $('#baremetalTargetPlanLabel').value=`${row.name||row.planCode} · ${row.planCode}`;
+  $('#baremetalTargetConfig').value=`${row.memory||'默认内存'} · ${row.storage||row.systemStorage||'默认存储'}`;
+  const os=[...(row.osChoices||[])]; if(t.dedicatedOs&&!os.includes(t.dedicatedOs))os.unshift(t.dedicatedOs);
+  $('#baremetalTargetOs').innerHTML=os.length?os.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join(''):'<option value="">OS 目录尚未解析</option>';
+  if(t.dedicatedOs)$('#baremetalTargetOs').value=t.dedicatedOs;
+  $('#baremetalTargetQty').value=t.desiredQty||1; $('#baremetalTargetPriority').value=t.orderPriority??50;
+  $('#baremetalTargetWatch').checked=t.watch!==false; $('#baremetalTargetAuto').checked=!!t.autoOrder;
+  $('#baremetalTargetDialog').showModal();
+}
 function openVpsTarget(planCode){
   const row=(state.data?.productCatalogs?.vps||[]).find(x=>x.planCode===planCode); if(!row)return;
   const id='vps|'+planCode, t=state.data?.targets?.[id]||{};
@@ -1140,6 +1156,15 @@ async function refreshState(rebuild=true,forceSettings=false){
   try{return await task}finally{if(state.ui.stateRefresh===task)state.ui.stateRefresh=null}
 }
 
+$('#saveBaremetalTarget').addEventListener('click',async()=>{try{
+  const id=$('#baremetalTargetId').value,row=(state.data?.productCatalogs?.baremetalServers||[]).find(x=>x.id===id);
+  const payload={productFamily:'baremetalServers',catalogId:id,name:row?.name||row?.planCode||id,dedicatedOs:$('#baremetalTargetOs').value,
+    watch:$('#baremetalTargetWatch').checked,autoOrder:$('#baremetalTargetAuto').checked,
+    desiredQty:n($('#baremetalTargetQty').value,1),orderPriority:n($('#baremetalTargetPriority').value,50)};
+  const result=await api('/api/target','POST',payload,180000);
+  if(result?.target)state.data.targets[result.target.id]=result.target;
+  $('#baremetalTargetDialog').close();await refreshState(false);renderProductCatalogs();toast('Bare Metal 目标已保存');
+}catch(e){toast(e.message)}});
 $('#saveVpsTarget').addEventListener('click',async()=>{try{
   const plan=$('#vpsTargetPlan').value, row=(state.data?.productCatalogs?.vps||[]).find(x=>x.planCode===plan);
   const payload={productFamily:'vps',planCode:plan,name:row?.name||plan,vpsOs:$('#vpsTargetOs').value,

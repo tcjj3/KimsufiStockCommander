@@ -2583,6 +2583,206 @@ class Commander:
             "rules": list(rules.get("datacenters", []) or []), "estimate": estimate,
         }
 
+
+    def _baremetal_region_value(self, choices: list[str] | None = None) -> str:
+        candidates = {
+            "ovh-eu": ["europe"],
+            "ovh-ca": ["canada"],
+            "ovh-us": ["us", "united_states", "united-states"],
+        }.get(str(self.settings.get("endpoint", "")), [])
+        allowed = [str(x) for x in (choices or [])]
+        if allowed:
+            for candidate in candidates:
+                if candidate in allowed:
+                    return candidate
+            return ""
+        return candidates[0] if candidates else ""
+
+    def _find_baremetal_catalog_row(self, row_id: str) -> dict[str, Any] | None:
+        return next(
+            (dict(x) for x in self.product_catalogs.get("baremetalServers", []) if str(x.get("id", "")) == str(row_id)),
+            None,
+        )
+
+    def _estimate_baremetal_checkout(
+        self, row: dict[str, Any], duration: str, mode: str, *, force: bool = True
+    ) -> dict[str, Any]:
+        plan = str(row.get("planCode", ""))
+        data = self.public_product_pricing("baremetalServers", plan, force=force)
+        prices = list(data.get("prices", []) or [])
+        base = next((x for x in prices if x.get("duration") == duration and x.get("mode") == mode), None)
+        if base is None:
+            return {"complete": False, "reason": "base_price_missing", "amount": None, "currency": "", "options": []}
+        currency = str(base.get("currency") or "").upper()
+        base_amount = float(base.get("amount") or 0)
+        option_rows = list(data.get("options", []) or [])
+        selected_by_family: dict[str, dict[str, Any]] = {}
+
+        for family, generic in (
+            ("memory", str(row.get("memory", ""))),
+            ("storage", str(row.get("storage", ""))),
+        ):
+            if not generic:
+                continue
+            match, method, score, reasons = find_order_option_match(option_rows, family, generic, "", plan)
+            if family == "storage" and match is None and row.get("systemStorage"):
+                match, method, score, reasons = find_order_option_match(
+                    option_rows, family, str(row.get("systemStorage", "")), "", plan
+                )
+            if match is None:
+                return {
+                    "complete": False, "reason": f"{family}_option_unresolved",
+                    "amount": None, "currency": currency, "options": [],
+                }
+            price = option_price_for_config(match, duration, mode)
+            if price is None or str(price.get("currency") or "").upper() != currency:
+                return {
+                    "complete": False, "reason": f"{family}_option_price_missing",
+                    "amount": None, "currency": currency, "options": [],
+                }
+            selected_by_family[family] = {
+                "family": family, "planCode": str(match.get("planCode") or ""),
+                "name": str(match.get("name") or ""), "amount": float(price.get("amount") or 0),
+                "currency": currency, "duration": duration, "mode": mode,
+                "matchMethod": method, "matchScore": score, "matchReasons": reasons,
+            }
+
+        mandatory = [x for x in option_rows if x.get("mandatory")]
+        families: dict[str, list[dict[str, Any]]] = {}
+        for opt in mandatory:
+            family = str(opt.get("family") or "other")
+            if family in selected_by_family:
+                continue
+            families.setdefault(family, []).append(opt)
+        for family, options in families.items():
+            candidates: list[tuple[float, dict[str, Any], dict[str, Any]]] = []
+            for opt in options:
+                pr = option_price_for_config(opt, duration, mode)
+                if pr is not None and str(pr.get("currency") or "").upper() == currency:
+                    candidates.append((float(pr.get("amount") or 0), opt, pr))
+            if not candidates:
+                return {
+                    "complete": False, "reason": f"mandatory_option_price_missing:{family}",
+                    "amount": None, "currency": currency, "options": list(selected_by_family.values()),
+                }
+            candidates.sort(key=lambda x: (x[0], str(x[1].get("planCode", ""))))
+            if len(candidates) > 1 and abs(candidates[0][0] - candidates[1][0]) < 1e-9:
+                return {
+                    "complete": False, "reason": f"mandatory_option_ambiguous:{family}",
+                    "amount": None, "currency": currency, "options": list(selected_by_family.values()),
+                }
+            amount, opt, pr = candidates[0]
+            selected_by_family[family] = {
+                "family": family, "planCode": str(opt.get("planCode") or ""),
+                "name": str(opt.get("name") or ""), "amount": amount,
+                "currency": currency, "duration": duration, "mode": mode,
+            }
+
+        selected = list(selected_by_family.values())
+        option_amount = sum(float(x.get("amount") or 0) for x in selected)
+        return {
+            "complete": True, "reason": "ok",
+            "amount": round(base_amount + option_amount, 8), "currency": currency,
+            "baseAmount": base_amount, "optionAmount": option_amount, "options": selected,
+        }
+
+    def preflight_baremetal_target(self, row_id: str, os_name: str) -> dict[str, Any]:
+        row = self._find_baremetal_catalog_row(row_id)
+        if row is None:
+            return {"safe": False, "reason": "baremetal_configuration_not_in_catalog"}
+        os_value = str(os_name or "").strip()
+        if not os_value:
+            return {"safe": False, "reason": "dedicated_os_missing"}
+        known_os = [str(x) for x in row.get("osChoices", []) or []]
+        if known_os and os_value not in known_os:
+            return {"safe": False, "reason": "dedicated_os_not_in_catalog", "knownOs": known_os}
+        region = self._baremetal_region_value(list(row.get("regionChoices", []) or []))
+        if not region:
+            return {"safe": False, "reason": "dedicated_region_unresolved"}
+        duration = str(self.settings.get("orderDefaults", {}).get("priceDuration", "P1M"))
+        mode = str(self.settings.get("orderDefaults", {}).get("priceMode", "default"))
+        try:
+            estimate = self._estimate_baremetal_checkout(row, duration, mode, force=True)
+        except Exception as e:
+            return {"safe": False, "reason": f"baremetal_pricing_probe_failed:{e}"}
+        if not estimate.get("complete"):
+            return {
+                "safe": False,
+                "reason": f"baremetal_checkout_estimate_incomplete:{estimate.get('reason','unknown')}",
+                "estimate": estimate,
+            }
+        return {
+            "safe": True, "reason": "ok", "region": region,
+            "availableDatacenters": list(row.get("datacenters", []) or []),
+            "estimate": estimate,
+        }
+
+    def upsert_baremetal_target(self, payload: dict[str, Any]) -> dict[str, Any]:
+        row_id = str(payload.get("catalogId") or payload.get("id") or "")
+        row = self._find_baremetal_catalog_row(row_id)
+        if row is None:
+            raise ValueError("Bare Metal exact configuration is not in the current catalog")
+        plan = str(row.get("planCode", ""))
+        os_name = str(payload.get("dedicatedOs", "")).strip()
+        tid = row_id
+        preflight: dict[str, Any] | None = None
+        if bool(payload.get("autoOrder")):
+            preflight = self.preflight_baremetal_target(row_id, os_name)
+            if not bool(preflight.get("safe")):
+                raise ValueError("Bare Metal 无人值守预检失败，不能启用自动下单：" + str(preflight.get("reason", "unknown")))
+
+        with self.state_lock:
+            t = self.targets.get(tid, {
+                "id": tid, "productFamily": "baremetalServers", "category": "baremetalServers",
+                "planCode": plan, "name": str(row.get("name") or plan),
+                "memory": str(row.get("memory") or ""), "storage": str(row.get("storage") or ""),
+                "systemStorage": str(row.get("systemStorage") or ""), "fqn": str(row.get("id") or ""),
+                "dedicatedOs": os_name, "watch": False, "autoOrder": False,
+                "desiredQty": 1, "completedQty": 0, "orderPriority": 50,
+                "budgetReserveOverride": 0.0, "review": False, "reviewReason": "",
+                "lastState": "unknown", "lastDatacenters": [], "eligibleDatacenter": "",
+                "lastCheckAt": None, "inheritPrice": True,
+                "priceDuration": self.settings["orderDefaults"]["priceDuration"],
+                "priceMode": self.settings["orderDefaults"]["priceMode"],
+                "autoPay": bool(self.settings["orderDefaults"]["autoPay"]),
+            })
+            t["productFamily"] = "baremetalServers"
+            t["category"] = "baremetalServers"
+            t["planCode"] = plan
+            t["memory"] = str(row.get("memory") or "")
+            t["storage"] = str(row.get("storage") or "")
+            t["systemStorage"] = str(row.get("systemStorage") or "")
+            t["fqn"] = str(row.get("id") or "")
+            if os_name:
+                t["dedicatedOs"] = os_name
+            for k in [
+                "name", "watch", "autoOrder", "desiredQty", "orderPriority",
+                "budgetReserveOverride", "inheritPrice", "priceDuration", "priceMode", "autoPay",
+            ]:
+                if k in payload:
+                    t[k] = payload[k]
+            t["desiredQty"] = max(1, min(50, int(t.get("desiredQty", 1))))
+            t["orderPriority"] = max(0, min(100, int(t.get("orderPriority", 50))))
+            t["budgetReserveOverride"] = max(0.0, float(t.get("budgetReserveOverride", 0) or 0))
+            t["completedQty"] = max(int(t.get("completedQty", 0) or 0), len(self._receipt_glob(tid)))
+            if preflight is not None:
+                t["baremetalPreflightStatus"] = "safe"
+                t["baremetalPreflightReason"] = str(preflight.get("reason", ""))
+                t["baremetalRegion"] = str(preflight.get("region", ""))
+                t["baremetalPreflightAt"] = now_iso()
+            if int(t.get("completedQty", 0)) >= int(t.get("desiredQty", 1)):
+                t["autoOrder"] = False
+                t["lastOrderResult"] = "quota_reached"
+            if t.get("autoOrder"):
+                t["watch"] = True
+            if not t.get("watch"):
+                t["autoOrder"] = False
+            self.targets[tid] = t
+            atomic_write_json(self.targets_path, self.targets)
+        self.force_poll_event.set()
+        self.invalidate_snapshot()
+        return dict(self.targets[tid])
+
     def upsert_vps_target(self, payload: dict[str, Any]) -> dict[str, Any]:
         plan = str(payload.get("planCode", "")).strip()
         os_name = str(payload.get("vpsOs", "")).strip()
@@ -2655,8 +2855,11 @@ class Commander:
         return dict(self.targets[tid])
 
     def upsert_target(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if str(payload.get("productFamily") or "eco") == "vps":
+        product_family = str(payload.get("productFamily") or "eco")
+        if product_family == "vps":
             return self.upsert_vps_target(payload)
+        if product_family == "baremetalServers":
+            return self.upsert_baremetal_target(payload)
         plan = str(payload.get("planCode", "")).strip()
         memory = str(payload.get("memory", "")).strip()
         storage = str(payload.get("storage", "")).strip()
@@ -3795,6 +3998,13 @@ class Commander:
         try:
             raw_plans = self._ovh_public_json("GET", f"/order/cart/{cart_id}/baremetalServers")
             plans = [x for x in (raw_plans if isinstance(raw_plans, list) else []) if isinstance(x, dict)]
+            try:
+                public_catalog = self._ovh_public_json(
+                    "GET", "/order/catalog/public/baremetalServers",
+                    query={"ovhSubsidiary": str(self.settings.get("country", "IE"))},
+                )
+            except Exception:
+                public_catalog = {}
             workers = max(1, min(6, int(self.settings.get("catalogWorkers", 4))))
 
             def build_plan(plan: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3839,6 +4049,9 @@ class Commander:
                         "status": "in_stock" if instock else ("orderable" if orderable else ("unknown" if error else "unavailable")),
                         "datacenters": instock or orderable,
                         "availability": list(cfg.get("datacenters", []) or []),
+                        "catalogDatacenters": [x.lower() for x in _catalog_config_values(public_catalog, code, "dedicated_datacenter")],
+                        "osChoices": _catalog_config_values(public_catalog, code, "dedicated_os"),
+                        "regionChoices": _catalog_config_values(public_catalog, code, "region"),
                         "availabilityError": error,
                     })
                 return out
@@ -4409,6 +4622,193 @@ class Commander:
         return "", "no_strategy_match"
 
 
+
+    def _baremetal_current_config(self, target: dict[str, Any]) -> dict[str, Any] | None:
+        plan = str(target.get("planCode", ""))
+        try:
+            raw = self._ovh_public_json(
+                "GET", "/dedicated/server/datacenter/availabilities",
+                query={"planCode": plan},
+            )
+            configs = normalize_baremetal_availability(raw, plan_code=plan)
+        except Exception:
+            raise
+        target_fqn = str(target.get("fqn", ""))
+        target_memory = str(target.get("memory", ""))
+        target_storage = str(target.get("storage", ""))
+        target_system = str(target.get("systemStorage", ""))
+        for cfg in configs:
+            cfg_id = f"baremetalServers|{cfg.get('fqn','')}"
+            if target_fqn and cfg_id == target_fqn:
+                return cfg
+            if (
+                str(cfg.get("memory", "")) == target_memory
+                and str(cfg.get("storage", "")) == target_storage
+                and str(cfg.get("systemStorage", "")) == target_system
+            ):
+                return cfg
+        return None
+
+    def _poll_baremetal_target(self, target_id: str, target: dict[str, Any]) -> None:
+        try:
+            cfg = self._baremetal_current_config(target)
+        except Exception as e:
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["lastState"] = "error"
+                    tt["lastCheckAt"] = now_iso()
+                    tt["lastError"] = str(e)
+                    atomic_write_json(self.targets_path, self.targets)
+            self.log_event("POLL_ERROR", target_id, note=str(e)[:600])
+            return
+        available_dcs = list((cfg or {}).get("orderableDatacenters", []) or [])
+        in_stock = list((cfg or {}).get("inStockDatacenters", []) or [])
+        state = "available" if available_dcs else "unavailable"
+        chosen_dc, reason = self.choose_datacenter(available_dcs)
+        with self.state_lock:
+            tt = self.targets.get(target_id)
+            if not tt:
+                return
+            old_state = tt.get("lastState")
+            old_dcs = list(tt.get("lastDatacenters", []))
+            tt["lastState"] = state
+            tt["lastDatacenters"] = available_dcs
+            tt["baremetalInStockDatacenters"] = in_stock
+            tt["baremetalAvailability"] = list((cfg or {}).get("datacenters", []) or [])
+            tt["eligibleDatacenter"] = chosen_dc
+            tt["dcDecision"] = reason
+            tt["lastCheckAt"] = now_iso()
+            tt["lastError"] = ""
+            atomic_write_json(self.targets_path, self.targets)
+        if old_state != state:
+            self.log_event("AVAILABLE" if state == "available" else "SOLD_OUT", target_id, ",".join(available_dcs))
+        elif old_dcs != available_dcs:
+            self.log_event("DC_CHANGE", target_id, ",".join(available_dcs), note=f"from={','.join(old_dcs)}")
+        if state == "available" and chosen_dc:
+            self._maybe_order_baremetal(target_id, chosen_dc)
+
+    def _preflight_baremetal_price_config(self, target_id: str) -> tuple[bool, str, str]:
+        with self.state_lock:
+            target = dict(self.targets.get(target_id) or {})
+        if not target:
+            return False, "", "target_missing"
+        row = self._find_baremetal_catalog_row(target_id)
+        if row is None:
+            row = {
+                "id": target_id, "planCode": target.get("planCode", ""),
+                "memory": target.get("memory", ""), "storage": target.get("storage", ""),
+                "systemStorage": target.get("systemStorage", ""),
+            }
+        duration, mode = self.effective_price_config(target)
+        try:
+            estimate = self._estimate_baremetal_checkout(row, duration, mode, force=True)
+        except Exception as e:
+            return False, "", f"price_preflight_error:{e}"
+        with self.state_lock:
+            t = self.targets.get(target_id)
+            if t:
+                t["effectivePriceDuration"] = duration
+                t["effectivePriceMode"] = mode
+                t["priceValidationAt"] = now_iso()
+                if estimate.get("complete"):
+                    t["priceValidation"] = "ok"
+                    t["resolvedPriceAmount"] = float(estimate.get("baseAmount", 0) or 0)
+                    t["resolvedPriceCurrency"] = str(estimate.get("currency", "") or "").upper()
+                    t["resolvedCheckoutEstimateAmount"] = float(estimate.get("amount", 0) or 0)
+                    t["resolvedCheckoutEstimateCurrency"] = str(estimate.get("currency", "") or "")
+                    t["resolvedCheckoutEstimateComplete"] = True
+                    t["resolvedCheckoutEstimateReason"] = "ok"
+                    t["resolvedOptionPriceAmount"] = float(estimate.get("optionAmount", 0) or 0)
+                    t["resolvedOptionPriceBreakdown"] = list(estimate.get("options", []))
+                    t["resolvedBaremetalOptions"] = list(estimate.get("options", []))
+                else:
+                    t["priceValidation"] = "blocked"
+                    t["priceValidationMessage"] = str(estimate.get("reason", "incomplete"))
+                    t["lastOrderResult"] = "price_config_unsupported"
+                atomic_write_json(self.targets_path, self.targets)
+        return (True, duration, mode) if estimate.get("complete") else (False, "", str(estimate.get("reason", "incomplete")))
+
+    def _maybe_order_baremetal(self, target_id: str, datacenter: str) -> None:
+        if not self.storage_writable:
+            return
+        with self.state_lock:
+            t = dict(self.targets.get(target_id) or {})
+            armed = bool(self.settings.get("autoOrderArmed"))
+            price_cap = float(self.settings.get("orderDefaults", {}).get("catalogMonthlyPriceCap", 0) or 0)
+        if not armed or not t.get("autoOrder") or t.get("review"):
+            return
+        if not str(t.get("dedicatedOs", "")).strip():
+            return
+        if int(t.get("completedQty", 0) or 0) >= int(t.get("desiredQty", 1) or 1):
+            return
+        if not self.order_lock.acquire(blocking=False):
+            return
+        guard = None
+        try:
+            try:
+                guard = ExclusiveFileLock(self.data / "order-active.guard", nonblocking=True)
+                guard.__enter__()
+            except OSError:
+                return
+            allowed, t = self._sync_persistent_order_state(target_id)
+            if not allowed:
+                return
+            row = self._find_baremetal_catalog_row(target_id)
+            if row is None:
+                return
+
+            if price_cap > 0:
+                monthly = self._estimate_baremetal_checkout(row, "P1M", "default", force=True)
+                if not monthly.get("complete") or monthly.get("amount") is None:
+                    return
+                if float(monthly.get("amount") or 0) > price_cap:
+                    self.notify_event(
+                        "PRICE_BLOCKED", target_id=target_id,
+                        note=f"Bare Metal monthly price {float(monthly.get('amount') or 0):.2f} exceeds cap {price_cap:.2f}",
+                    )
+                    return
+
+            ok, missing = self.auth_ready()
+            if not ok:
+                with self.state_lock:
+                    tt = self.targets.get(target_id)
+                    if tt:
+                        tt["lastOrderResult"] = "credentials_missing:" + ",".join(missing)
+                        atomic_write_json(self.targets_path, self.targets)
+                return
+
+            price_ok, duration, mode = self._preflight_baremetal_price_config(target_id)
+            if not price_ok:
+                return
+            budget_ok, budget_info = self.preflight_budget(target_id)
+            if not budget_ok:
+                return
+            with self.state_lock:
+                current = dict(self.targets.get(target_id) or {})
+                policy = dict(self.settings.get("budgetPolicy", {}) or {})
+                auto_pay = bool(current.get("autoPay", self.settings.get("orderDefaults", {}).get("autoPay", True)))
+            if not auto_pay:
+                return
+            if bool(policy.get("requireFiniteForAutoPay", True)):
+                if not bool(policy.get("enabled")) or float(policy.get("totalLimit", 0) or 0) <= 0:
+                    return
+            self._perform_single_baremetal_order(target_id, datacenter, duration, mode, budget_info)
+        except Exception:
+            reason = f"Unexpected Bare Metal checkout exception:\n{traceback.format_exc()}"
+            try:
+                self._enter_review(target_id, reason)
+            except Exception:
+                self.log_error(reason)
+            raise
+        finally:
+            if guard is not None:
+                try:
+                    guard.__exit__(None, None, None)
+                except Exception:
+                    self.log_error(f"Bare Metal order guard release {target_id}: {traceback.format_exc()}")
+            self.order_lock.release()
+
     def _poll_vps_target(self, target_id: str, target: dict[str, Any]) -> None:
         plan = str(target.get("planCode", ""))
         os_name = str(target.get("vpsOs", ""))
@@ -4606,8 +5006,12 @@ class Commander:
             t = dict(self.targets.get(target_id) or {})
         if not t or not t.get("watch"):
             return
-        if str(t.get("productFamily") or "eco") == "vps":
+        product_family = str(t.get("productFamily") or "eco")
+        if product_family == "vps":
             self._poll_vps_target(target_id, t)
+            return
+        if product_family == "baremetalServers":
+            self._poll_baremetal_target(target_id, t)
             return
         r = self.run_cli(self.check_command(t["planCode"], t.get("memory"), t.get("storage")))
         parsed = parse_check_output(r.output)
@@ -4911,6 +5315,152 @@ class Commander:
                     self.log_error(f"order guard release {target_id}: {traceback.format_exc()}")
             self.order_lock.release()
 
+
+
+    def _perform_single_baremetal_order(
+        self, target_id: str, datacenter: str, price_duration: str, price_mode: str,
+        budget_info: dict[str, Any]
+    ) -> None:
+        with self.state_lock:
+            t = dict(self.targets[target_id])
+        row = self._find_baremetal_catalog_row(target_id) or {}
+        region = self._baremetal_region_value(list(row.get("regionChoices", []) or []))
+        if not region:
+            raise RuntimeError("Bare Metal region configuration could not be resolved")
+        active = self._active_order_path(target_id)
+        durable_write_text(
+            active,
+            f"ACTIVE BARE METAL ORDER\nStarted={now_iso()}\nTarget={target_id}\nDatacenter={datacenter}\n"
+            f"Price={price_duration}/{price_mode}\nBudgetReserve={budget_info.get('reservedAmount',0)} "
+            f"{budget_info.get('currency','')}\n",
+        )
+        stamp = now_iso()
+        cart_id = ""
+        stage = "cart_create"
+        checkout_confirmed = False
+        order_id = None
+        try:
+            cart_id = self._create_public_pricing_cart()
+            stage = "assign"
+            self._ovh_signed_json("POST", f"/order/cart/{cart_id}/assign")
+            stage = "add_plan"
+            add = self._ovh_signed_json(
+                "POST", f"/order/cart/{cart_id}/baremetalServers",
+                body={
+                    "duration": price_duration,
+                    "planCode": str(t.get("planCode", "")),
+                    "pricingMode": price_mode,
+                    "quantity": 1,
+                },
+            )
+            item_id = int((add or {}).get("itemId") or 0)
+            if item_id <= 0:
+                raise RuntimeError(f"Bare Metal cart add returned no itemId: {add!r}")
+
+            stage = "configure_item"
+            configurations = [
+                ("dedicated_datacenter", str(datacenter)),
+                ("dedicated_os", str(t.get("dedicatedOs", ""))),
+                ("region", region),
+            ]
+            for label, value in configurations:
+                self._ovh_signed_json(
+                    "POST", f"/order/cart/{cart_id}/item/{item_id}/configuration",
+                    body={"label": label, "value": value},
+                )
+
+            stage = "add_options"
+            for opt in list(t.get("resolvedBaremetalOptions", []) or []):
+                self._ovh_signed_json(
+                    "POST", f"/order/cart/{cart_id}/baremetalServers/options",
+                    body={
+                        "duration": price_duration, "itemId": item_id,
+                        "planCode": str(opt.get("planCode", "")),
+                        "pricingMode": price_mode, "quantity": 1,
+                    },
+                )
+
+            stage = "payment_method"
+            payment_methods = self._ovh_signed_json("GET", "/me/payment/method", query={"default": "true"})
+            ids = payment_methods if isinstance(payment_methods, list) else []
+            if not ids:
+                raise RuntimeError("OVH account has no default payment method")
+
+            stage = "checkout"
+            checkout = self._ovh_signed_json("POST", f"/order/cart/{cart_id}/checkout")
+            order_id = (checkout or {}).get("orderId")
+            if not order_id:
+                raise RuntimeError(f"Bare Metal checkout returned no orderId: {checkout!r}")
+            checkout_confirmed = True
+            stage = "payment"
+            self._ovh_signed_json(
+                "POST", f"/me/order/{order_id}/pay",
+                body={"paymentMethod": {"id": ids[0]}},
+            )
+
+            receipt = self.data / "receipts" / (
+                f"{self._target_hash(target_id)}-success-"
+                f"{max(int(t.get('completedQty',0) or 0),len(self._receipt_glob(target_id)))+1:03d}.txt"
+            )
+            durable_write_text(
+                receipt,
+                f"SUCCESS\nTime={stamp}\nProduct=BARE_METAL\nTarget={target_id}\nDatacenter={datacenter}\n"
+                f"OS={t.get('dedicatedOs','')}\nRegion={region}\n"
+                f"PriceDuration={price_duration}\nPriceMode={price_mode}\n"
+                f"BasePrice={float(budget_info.get('baseAmount',0) or 0):.2f}\n"
+                f"Currency={budget_info.get('currency','')}\n"
+                f"BudgetReserve={float(budget_info.get('reservedAmount',0) or 0):.2f}\n"
+                f"OrderId={order_id}\n",
+            )
+            self._append_budget_entry(
+                receipt.name, target_id,
+                float(budget_info.get("baseAmount", 0) or 0),
+                float(budget_info.get("reservedAmount", 0) or 0),
+                str(budget_info.get("currency", "")), price_duration, price_mode,
+            )
+            with self.state_lock:
+                tt = self.targets[target_id]
+                completed = max(int(tt.get("completedQty",0) or 0)+1, len(self._receipt_glob(target_id)))
+                tt["completedQty"] = completed
+                tt["lastOrderResult"] = "success"
+                tt["lastOrderAt"] = stamp
+                tt["lastOrderId"] = str(order_id)
+                if completed >= max(1,int(tt.get("desiredQty",1) or 1)):
+                    tt["autoOrder"] = False
+                    tt["lastOrderResult"] = "success_quota_reached"
+                atomic_write_json(self.targets_path, self.targets)
+            active.unlink(missing_ok=True)
+            self.log_event("ORDER_SUCCESS", target_id, datacenter, note=f"Bare Metal order {order_id}")
+            return
+        except Exception as e:
+            text = str(e)
+            precheckout = stage in {"cart_create","assign","add_plan","configure_item","add_options","payment_method"}
+            stock_miss = bool(re.search(r"(?i)(out[- ]of[- ]stock|not available|unavailable|not enough stock)", text))
+            if precheckout:
+                active.unlink(missing_ok=True)
+                with self.state_lock:
+                    tt = self.targets.get(target_id)
+                    if tt:
+                        tt["lastOrderAt"] = stamp
+                        tt["lastOrderResult"] = "stock_miss" if stock_miss else f"baremetal_precheckout_error:{stage}"
+                        if not stock_miss:
+                            tt["autoOrder"] = False
+                        tt["lastError"] = text[-1600:]
+                        atomic_write_json(self.targets_path, self.targets)
+                if stock_miss:
+                    self.log_event("ORDER_MISS", target_id, datacenter, "Bare Metal stock race lost before checkout.")
+                else:
+                    self.log_error(f"Bare Metal pre-checkout {stage} {target_id}: {text}")
+                return
+            reason = (
+                f"Bare Metal order became transaction-ambiguous after stage={stage}. "
+                f"checkoutConfirmed={checkout_confirmed} orderId={order_id}\n{text}"
+            )
+            self._enter_review(target_id, reason)
+            return
+        finally:
+            if cart_id and not checkout_confirmed:
+                self._delete_public_pricing_cart(cart_id)
 
     def _perform_single_vps_order(
         self, target_id: str, datacenter: str, price_duration: str, price_mode: str,
