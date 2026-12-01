@@ -96,3 +96,12 @@ assert 'value="vps"' in html and 'value="baremetalServers"' in html
 assert 'id="productRows"' in html
 assert "renderProductCatalogs" in js
 print("v0.23 product adapters read-layer regression: OK")
+
+legacy = mod.normalize_vps_datacenter_rules({
+    "datacenters": [
+        {"datacenter":"SGP","status":"available"},
+        {"datacenter":"WAW","status":"out-of-stock"},
+    ]
+})
+assert legacy["availableDatacenters"] == ["sgp"], legacy
+assert mod.classify_baremetal_range("25adv-demo") == "Advance"

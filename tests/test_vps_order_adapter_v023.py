@@ -55,13 +55,14 @@ with tempfile.TemporaryDirectory() as td:
     def public(method,path,query=None,body=None,timeout=45):
         public_calls.append((method,path,body))
         if method=="POST" and path=="/order/cart": return {"cartId":"cart1"}
-        if method=="POST" and path=="/order/cart/cart1/vps": return {"itemId":77}
-        if method=="POST" and path.startswith("/order/cart/cart1/item/"): return {}
         if method=="DELETE": return {}
         raise AssertionError((method,path,query,body))
     def signed(method,path,query=None,body=None,timeout=45):
         signed_calls.append((method,path,query,body))
         if path.endswith("/assign"): return {}
+        if method=="POST" and path=="/order/cart/cart1/vps": return {"itemId":77}
+        if method=="POST" and path.startswith("/order/cart/cart1/item/"): return {}
+        if method=="POST" and path=="/order/cart/cart1/vps/options": return {}
         if path=="/me/payment/method": return [42]
         if path.endswith("/checkout"): return {"orderId":12345}
         if path=="/me/order/12345/pay": return {}
@@ -73,7 +74,8 @@ with tempfile.TemporaryDirectory() as td:
     })
     assert c.targets[t["id"]]["completedQty"]==1
     assert c.targets[t["id"]]["lastOrderId"]=="12345"
-    assert any(path.endswith("/assign") for _,path,_,_ in signed_calls)
+    assert signed_calls[0][1].endswith("/assign")
+    assert any(path=="/order/cart/cart1/vps" for _,path,_,_ in signed_calls)
     assert any(path.endswith("/checkout") for _,path,_,_ in signed_calls)
     assert any(path=="/me/order/12345/pay" for _,path,_,_ in signed_calls)
     assert len(c._receipt_glob(t["id"]))==1

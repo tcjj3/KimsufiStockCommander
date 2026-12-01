@@ -188,7 +188,7 @@ def _catalog_config_values(catalog: Any, plan_code: str, label: str) -> list[str
 
 def classify_baremetal_range(plan_code: str) -> str:
     pc = str(plan_code or "").lower()
-    if "advance" in pc or re.search(r"\badv", pc):
+    if "advance" in pc or "adv" in pc:
         return "Advance"
     if "scale" in pc:
         return "Scale"
@@ -4932,8 +4932,10 @@ class Commander:
         order_id = None
         try:
             cart_id = self._create_public_pricing_cart()
+            stage = "assign"
+            self._ovh_signed_json("POST", f"/order/cart/{cart_id}/assign")
             stage = "add_plan"
-            add = self._ovh_public_json(
+            add = self._ovh_signed_json(
                 "POST", f"/order/cart/{cart_id}/vps",
                 body={
                     "duration": price_duration,
@@ -4949,14 +4951,14 @@ class Commander:
             stage = "configure_item"
             dc_value = self._vps_raw_datacenter_value(t, datacenter)
             for label, value in (("vps_datacenter", dc_value), ("vps_os", str(t.get("vpsOs", "")))):
-                self._ovh_public_json(
+                self._ovh_signed_json(
                     "POST", f"/order/cart/{cart_id}/item/{item_id}/configuration",
                     body={"label": label, "value": value},
                 )
 
             stage = "add_options"
             for opt in list(t.get("resolvedVpsOptions", []) or []):
-                self._ovh_public_json(
+                self._ovh_signed_json(
                     "POST", f"/order/cart/{cart_id}/vps/options",
                     body={
                         "duration": price_duration,
@@ -4967,10 +4969,8 @@ class Commander:
                     },
                 )
 
-            # From this point the cart becomes account-bound. Any later failure is
-            # treated as transaction-ambiguous and must enter REVIEW.
-            stage = "assign"
-            self._ovh_signed_json("POST", f"/order/cart/{cart_id}/assign")
+            # No order exists until checkout. Failures before the checkout call
+            # are safe to stop/retry after disabling a broken target.
             stage = "payment_method"
             payment_methods = self._ovh_signed_json("GET", "/me/payment/method", query={"default": "true"})
             ids = payment_methods if isinstance(payment_methods, list) else []
@@ -5026,7 +5026,7 @@ class Commander:
             return
         except Exception as e:
             text = str(e)
-            precheckout = stage in {"cart_create", "add_plan", "configure_item", "add_options"}
+            precheckout = stage in {"cart_create", "assign", "add_plan", "configure_item", "add_options", "payment_method"}
             stock_miss = bool(re.search(r"(?i)(out[- ]of[- ]stock|not available|unavailable|not enough stock)", text))
             if precheckout:
                 active.unlink(missing_ok=True)
@@ -5584,7 +5584,12 @@ class Commander:
                 next_catalog = 0.0
                 next_poll = 0.0
             now = time.monotonic()
-            if self.catalog_refresh_event.is_set() or now >= next_catalog or not self.catalog:
+            selected_products = normalize_product_families(self.settings.get("productFamilies"))
+            any_catalog_ready = bool(self.catalog) or any(
+                bool(self.product_catalogs.get(family))
+                for family in selected_products if family != "eco"
+            )
+            if self.catalog_refresh_event.is_set() or now >= next_catalog or not any_catalog_ready:
                 self.catalog_refresh_event.clear()
                 self.refresh_catalog()
                 next_catalog = time.monotonic() + int(self.settings.get("catalogRefreshSeconds", 900))
