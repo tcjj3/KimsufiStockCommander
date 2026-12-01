@@ -463,3 +463,68 @@ CI 对 VPS/Bare Metal 的 assign / add plan / configurations / options / checkou
 ### 缓存兼容
 
 Eco 的历史 price cache key 保持原格式。VPS / Bare Metal 新缓存才加入 product-family namespace，避免不同产品族相同 PlanCode 串价。
+
+
+## v0.23.0-dev -> v0.24.0-dev
+
+无需删除或重建既有 `data/`。
+
+### Public Cloud 默认关闭
+
+v0.24 扩展了 `productFamilies`，新增：
+
+```text
+publicCloud
+```
+
+旧安装没有显式勾选时仍保持 Eco-only，不会自动访问任何 Public Cloud Project。
+
+### Project ID
+
+启用 Public Cloud 后，需要通过以下任一方式提供项目 ID：
+
+```json
+"cloudProjectService": "<project-id>"
+```
+
+或环境变量：
+
+```text
+OVH_CLOUD_PROJECT_SERVICE
+```
+
+settings 中的值优先于环境变量。
+
+### 只读 API
+
+v0.24 只使用 signed GET：
+
+```text
+/v2/publicCloud/project/{projectId}/reference/productAvailability?type=INSTANCE
+/v2/publicCloud/project/{projectId}/reference/instance/flavor
+```
+
+因此仍需要 Commander 进程环境中的：
+
+- `OVH_APP_KEY`
+- `OVH_APP_SECRET`
+- `OVH_CONSUMER_KEY`
+
+但**不会创建、修改、删除 Public Cloud instance**。
+
+### 库存语义
+
+不要把单一 `stockStatus` 当作最终“可创建”结论。Commander 会分别保留：
+
+- `stockStatus`：该 flavor 在具体 AZ 的容量状态；
+- `regionActivated`：项目是否已激活该 region；
+- `quotaStatus`：项目 quota 是否足够；
+- `quotaLimitedBy`：quota 受哪些资源约束。
+
+当 `quotaStatus=INSUFFICIENT` 时显示 `quota_blocked`；region 未激活时显示 `region_inactive`。只有这些项目级条件和 stock 都满足时，未来的 AutoCreate 才有资格进入下一阶段。
+
+### 当前边界
+
+v0.24 只完成 Public Cloud Compute/GPU **发现与库存观察层**。Web 产品视图会展示 CPU/RAM/disk/GPU 与 region/AZ，但操作列保持“只读库存”。
+
+Cloud instance AutoCreate 将在真实项目的 read-only 数据结构、image/network/SSH key 和 quota 行为通过实机验收后再单独开放。

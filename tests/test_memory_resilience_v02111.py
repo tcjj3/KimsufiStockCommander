@@ -5,7 +5,7 @@ py = (root / "KimsufiStockCommander.py").read_text(encoding="utf-8-sig")
 js = (root / "ui" / "app.js").read_text(encoding="utf-8")
 ps = (root / "start-live.ps1").read_text(encoding="utf-8-sig")
 
-assert 'APP_VERSION = "0.23.0-dev"' in py
+assert 'APP_VERSION = "0.24.0-dev"' in py
 assert 'PYTHON_BITS = struct.calcsize("P") * 8' in py
 assert 'json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))' in py
 assert 'for chunk in encoder.iterencode(obj):' in py

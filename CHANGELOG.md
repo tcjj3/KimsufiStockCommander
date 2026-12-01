@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.24.0-dev
+
+Public Cloud Compute/GPU availability development line.
+
+Highlights:
+
+- add `publicCloud` as an opt-in product family while preserving Eco-only defaults for existing installations;
+- read project-scoped INSTANCE availability from OVH v2 `productAvailability`;
+- merge availability with project flavor references to expose flavor ID, vCPU, RAM, disk, ephemeral storage and GPU count;
+- flatten region / availability-zone stock into the existing product portfolio view;
+- preserve stock, quota and region-activation as separate states instead of collapsing them into one boolean;
+- surface `quota_blocked` when the project has insufficient quota and `region_inactive` when the product region is not activated;
+- prioritize GPU rows in the normalized catalog for easier scarce-capacity inspection;
+- support `cloudProjectService` in settings with `OVH_CLOUD_PROJECT_SERVICE` as an environment fallback;
+- keep Public Cloud strictly read-only in this version: signed GET only, no instance create POST and no Cloud AutoOrder/AutoCreate;
+- regression-test the adapter against mocked v2 availability/flavor payloads without contacting a real project.
+
 ## v0.23.0-dev
 
 OVH multi-product server adapter development line.

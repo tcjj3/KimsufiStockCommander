@@ -1,9 +1,9 @@
 # Kimsufi Stock Commander
 
-Kimsufi Stock Commander 是一个面向 Windows 的 OVH 服务器库存监控与保守自动下单控制台。稳定版 v0.21.11 以 Kimsufi 为核心；v0.22 扩展到 Kimsufi、So you Start 与 Rise；v0.23 开发线进一步加入 VPS 与标准 Bare Metal 产品适配层，并继续复用机房策略、付款周期/价格模式、预算闸门、REVIEW、通知、库存历史、回放和可选 Web/API Bearer Token 鉴权。
+Kimsufi Stock Commander 是一个面向 Windows 的 OVH 服务器库存监控与保守自动下单控制台。稳定版 v0.21.11 以 Kimsufi 为核心；v0.22 扩展到 Kimsufi、So you Start 与 Rise；v0.23 加入 VPS 与标准 Bare Metal；v0.24 开发线进一步加入 Public Cloud Compute/GPU 项目级库存视图，并继续复用既有机房、预算、REVIEW、通知、历史与鉴权基础设施。
 
 > **当前公开版本：v0.21.11**  
-> **main 开发线：v0.23.0-dev（Eco + VPS + Standard Bare Metal）**  
+> **main 开发线：v0.24.0-dev（Eco + VPS + Standard Bare Metal + Public Cloud Compute/GPU）**  
 > **许可证：MIT**  
 > 本项目为独立社区工具，与 OVHcloud/Kimsufi 无隶属或官方支持关系。
 
@@ -28,6 +28,9 @@ Kimsufi Stock Commander 是一个面向 Windows 的 OVH 服务器库存监控与
 - 可选启用 **标准 Bare Metal** 产品视图，读取 exact-config dedicated availability，覆盖 Advance / Storage / Game / Scale / High Grade 等产品，并创建精确配置 Watch / AutoOrder 目标；
 - VPS / Bare Metal 订单复用全局订单锁、active marker、receipt、REVIEW、有限预算与 desiredQty 安全链；
 - 标准 Bare Metal 默认只把 ≤1H 库存视为自动抢购资格，延迟交付库存需显式 opt-in；
+- 可选启用 **Public Cloud Compute / GPU** 产品视图，按项目读取 flavor 与 region/AZ `stockStatus`；
+- Public Cloud 同时显示 region activation 和项目 quota，区分真实无货、区域未激活与 quota 不足；
+- v0.24 的 Public Cloud 仍为**只读库存层**，不会自动创建实例；
 - 运行时探测上游 `kimsufi-notifier` 版本与关键命令能力，官方 v1.3.0+ 作为多系列可信基线；
 - 内置 OVH Eco 真实兼容性自检，可在本机实际 CLI/Endpoint/Country 上抽样检查目录、库存、required configuration、public pricing/options 与 orderability，且不会执行账号 assign/checkout/payment；
 - 按精确 RAM/storage 配置监控库存；

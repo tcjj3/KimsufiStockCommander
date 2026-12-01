@@ -1,9 +1,27 @@
-# Kimsufi Stock Commander v0.23.0-dev
+# Kimsufi Stock Commander v0.24.0-dev
 
 这是基于原来的 `watch-kimsufi-autoorder-P1Y.ps1` 持续演化的本地可视化控制台。
 
 > 稳定 Release：**v0.21.11**  
-> 当前 main 开发线：**v0.23.0-dev**
+> 当前 main 开发线：**v0.24.0-dev**
+
+## v0.24.0-dev：Public Cloud Compute / GPU 库存层
+
+在 v0.23 的 Eco + VPS + Standard Bare Metal 基础上，新增 **OVH Public Cloud** 项目级只读 availability adapter。
+
+当前 Public Cloud 只读层使用已认证的 OVH v2 reference API：
+
+- `/v2/publicCloud/project/{projectId}/reference/productAvailability?type=INSTANCE`：读取 Compute/GPU 产品在 region / availability zone 上的 `stockStatus`、`regionActivated`、`quotaStatus` 与 `quotaLimitedBy`；
+- `/v2/publicCloud/project/{projectId}/reference/instance/flavor`：补齐 flavor ID、vCPU、RAM、磁盘、ephemeral 与 GPU 数量。
+
+v0.24 的边界是故意明确的：
+
+- `publicCloud` **默认不启用**；旧配置仍保持 Eco-only；
+- 启用后必须设置 `cloudProjectService`，或通过环境变量 `OVH_CLOUD_PROJECT_SERVICE` 提供项目 ID；
+- 读取需要现有 `OVH_APP_KEY / OVH_APP_SECRET / OVH_CONSUMER_KEY`，但本版本只发起 signed GET；
+- `AVAILABLE` 不等于“你的项目一定能创建”：`quotaStatus=INSUFFICIENT` 会显示为 `quota_blocked`，未激活 region 会显示为 `region_inactive`；
+- GPU flavor 会在产品视图中优先排序并显示 GPU 数量；
+- **本版本不会 POST 创建 Cloud instance，也没有 Cloud AutoOrder/AutoCreate。** 在真实项目完成只读验收之前，不开放自动创建实例。
 
 ## v0.23.0-dev：OVH 多产品服务器适配层
 
