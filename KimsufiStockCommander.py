@@ -4204,6 +4204,125 @@ class Commander:
             raise ValueError("Public Cloud INSTANCE availability returned no usable rows")
         return rows
 
+
+    def public_cloud_compatibility_audit(self) -> dict[str, Any]:
+        """Read-only project audit for the prerequisites of future instance creation."""
+        project = self._cloud_project_service()
+        if not project:
+            raise ValueError("Public Cloud requires cloudProjectService or OVH_CLOUD_PROJECT_SERVICE")
+        pid = quote(project, safe="")
+        calls: list[str] = []
+
+        def get(path: str, *, query: dict[str, Any] | None = None) -> Any:
+            calls.append(path)
+            return self._ovh_signed_json("GET", path, query=query, timeout=60)
+
+        availability = get(
+            f"/v2/publicCloud/project/{pid}/reference/productAvailability",
+            query={"type": "INSTANCE"},
+        )
+        flavors = get(f"/v2/publicCloud/project/{pid}/reference/instance/flavor")
+        images = get(f"/v2/publicCloud/project/{pid}/reference/instance/image")
+        rows = flatten_cloud_instance_availability(availability, flavors, project)
+
+        image_rows = [x for x in (images if isinstance(images, list) else []) if isinstance(x, dict)]
+        images_by_region: dict[str, list[dict[str, Any]]] = {}
+        for image in image_rows:
+            loc = image.get("location") if isinstance(image.get("location"), dict) else {}
+            region = str(loc.get("region") or "").strip()
+            if not region:
+                continue
+            images_by_region.setdefault(region.lower(), []).append(image)
+
+        candidates: list[dict[str, Any]] = []
+        for row in rows:
+            region = str(row.get("region") or "")
+            region_images = images_by_region.get(region.lower(), [])
+            active_images = [
+                x for x in region_images
+                if str(x.get("status") or "").lower() in {"active", "available", "ready"}
+            ]
+            if not active_images:
+                active_images = region_images
+            actionable = (
+                str(row.get("status") or "") == "available"
+                and bool(row.get("flavorId"))
+                and bool(active_images)
+            )
+            if actionable:
+                candidates.append({
+                    "id": str(row.get("id") or ""),
+                    "name": str(row.get("name") or ""),
+                    "flavorId": str(row.get("flavorId") or ""),
+                    "region": region,
+                    "availabilityZone": str(row.get("availabilityZone") or ""),
+                    "gpus": int(row.get("gpus") or 0),
+                    "vcpus": int(row.get("vcpus") or 0),
+                    "ramMB": int(row.get("ramMB") or 0),
+                    "diskGB": int(row.get("diskGB") or 0),
+                    "imageCount": len(active_images),
+                    "sampleImages": [
+                        {
+                            "id": str(x.get("id") or ""),
+                            "name": str(x.get("name") or ""),
+                            "status": str(x.get("status") or ""),
+                            "osType": str(x.get("osType") or ""),
+                        }
+                        for x in active_images[:8]
+                    ],
+                })
+
+        gpu_rows = [x for x in rows if int(x.get("gpus") or 0) > 0]
+        available_rows = [x for x in rows if str(x.get("status") or "") == "available"]
+        quota_blocked = [x for x in rows if str(x.get("status") or "") == "quota_blocked"]
+        region_inactive = [x for x in rows if str(x.get("status") or "") == "region_inactive"]
+        unknown = [
+            x for x in rows
+            if str(x.get("status") or "") not in {
+                "available", "unavailable", "quota_blocked", "region_inactive"
+            }
+        ]
+        return {
+            "kind": "ovh-public-cloud-compatibility-audit",
+            "time": now_iso(),
+            "commanderVersion": APP_VERSION,
+            "projectId": project,
+            "safety": {
+                "signedGetOnly": True,
+                "instanceCreateAttempted": False,
+                "instanceMutationAttempted": False,
+                "autoOrderStateChanged": False,
+            },
+            "summary": {
+                "availabilityRows": len(rows),
+                "availableRows": len(available_rows),
+                "gpuRows": len(gpu_rows),
+                "availableGpuRows": sum(1 for x in gpu_rows if str(x.get("status") or "") == "available"),
+                "quotaBlockedRows": len(quota_blocked),
+                "regionInactiveRows": len(region_inactive),
+                "unknownStatusRows": len(unknown),
+                "flavorRows": len(flavors) if isinstance(flavors, list) else 0,
+                "imageRows": len(image_rows),
+                "imageRegions": len(images_by_region),
+                "actionableCandidateRows": len(candidates),
+            },
+            "candidates": candidates[:200],
+            "gpuAvailability": [
+                {
+                    "name": str(x.get("name") or ""),
+                    "flavorId": str(x.get("flavorId") or ""),
+                    "region": str(x.get("region") or ""),
+                    "availabilityZone": str(x.get("availabilityZone") or ""),
+                    "gpus": int(x.get("gpus") or 0),
+                    "status": str(x.get("status") or ""),
+                    "quotaStatus": str(x.get("quotaStatus") or ""),
+                    "stockStatus": x.get("stockStatus"),
+                }
+                for x in gpu_rows[:200]
+            ],
+            "readEndpoints": calls,
+        }
+
     def refresh_product_catalogs(self) -> dict[str, Any]:
         families = normalize_product_families(self.settings.get("productFamilies"))
         results: dict[str, list[dict[str, Any]]] = {}
@@ -7852,6 +7971,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/prices/config-scan": "pricing:scan",
                     "/api/pricing/diagnostics": "pricing:read",
                     "/api/diagnostics/eco-compat": "pricing:read",
+                    "/api/diagnostics/public-cloud-compat": "pricing:read",
                     "/api/target/clear-review": "orders:control",
                 }
                 cap = post_caps.get(p.path, "state:read")
@@ -7899,6 +8019,8 @@ class Handler(BaseHTTPRequestHandler):
                     categories=categories,
                     sample_per_category=int(payload.get("samplePerCategory", 1) or 1),
                 ))
+            elif p.path == "/api/diagnostics/public-cloud-compat":
+                self._send_json(self.commander.public_cloud_compatibility_audit())
             elif p.path == "/api/target/clear-review":
                 self._send_json({"target": self.commander.clear_review(str(payload.get("id", "")))})
             else:

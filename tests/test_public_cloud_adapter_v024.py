@@ -69,3 +69,29 @@ assert 'id="cloudProjectService"' in html
 assert "Public Cloud Compute/GPU" in js
 assert "GPU×" in js
 print("v0.24 Public Cloud availability read-layer regression: OK")
+
+
+# Read-only compatibility audit crosses availability + flavor + image but never POSTs.
+with tempfile.TemporaryDirectory() as td:
+    app=Path(td);(app/"ui").mkdir();c=mod.Commander(app,demo=True)
+    c.settings["cloudProjectService"]="project-1"
+    calls=[]
+    images=[
+      {"id":"img-debian","name":"Debian 13","status":"active","osType":"linux","location":{"region":"GRA11"}},
+      {"id":"img-ubuntu","name":"Ubuntu 26.04","status":"active","osType":"linux","location":{"region":"GRA11"}},
+    ]
+    def signed(method,path,query=None,body=None,timeout=45):
+      calls.append((method,path,query,body))
+      assert method=="GET"
+      if path.endswith("/reference/productAvailability"): return raw
+      if path.endswith("/reference/instance/flavor"): return flavors
+      if path.endswith("/reference/instance/image"): return images
+      raise AssertionError(path)
+    c._ovh_signed_json=signed
+    report=c.public_cloud_compatibility_audit()
+    assert report["safety"]["signedGetOnly"] is True
+    assert report["safety"]["instanceCreateAttempted"] is False
+    assert report["summary"]["actionableCandidateRows"]==1,report
+    assert report["summary"]["availableGpuRows"]==1
+    assert report["candidates"][0]["sampleImages"][0]["name"]=="Debian 13"
+    assert all(call[0]=="GET" for call in calls)
