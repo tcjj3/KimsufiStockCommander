@@ -76,17 +76,33 @@ assert 'id="baremetalTargetDialog"' in html
 assert "openBaremetalTarget" in js and "productFamily:'baremetalServers'" in js
 print("v0.23 Bare Metal target/order adapter regression: OK")
 
-    assert "gra" in c.known_datacenters()
+# Delayed delivery is visible but is not eligible for automatic purchasing by
+# default. The opt-in flag deliberately changes only the eligibility decision.
+with tempfile.TemporaryDirectory() as td:
+    app=Path(td);(app/"ui").mkdir();c=mod.Commander(app,demo=True)
+    c.settings["dcStrategy"]["mode"]="any"
+    row={
+      "id":"baremetalServers|25adv-delay.ram.storage","productFamily":"baremetalServers","planCode":"25adv-delay",
+      "name":"Advance Delayed","range":"Advance","memory":"ram-64g-ecc-4800","storage":"softraid-2x960nvme",
+      "systemStorage":"","datacenters":["eu-west-par-a"],"osChoices":["none_64.en"],"regionChoices":["europe"],
+    }
+    c.product_catalogs["baremetalServers"]=[row]
+    t=c.upsert_baremetal_target({
+      "productFamily":"baremetalServers","catalogId":row["id"],"dedicatedOs":"none_64.en",
+      "watch":True,"autoOrder":False,"allowDelayedAvailability":False,
+    })
     c._ovh_public_json=lambda method,path,query=None,body=None,timeout=45: [{
-      "fqn":"25adv-demo.ram.storage","planCode":"25adv-demo","memory":"ram-64g-ecc-4800","storage":"softraid-2x960nvme",
+      "fqn":"25adv-delay.ram.storage","planCode":"25adv-delay","memory":"ram-64g-ecc-4800","storage":"softraid-2x960nvme",
       "datacenters":[{"datacenter":"eu-west-par-a","availability":"72H"}],
     }] if path=="/dedicated/server/datacenter/availabilities" else (_ for _ in ()).throw(AssertionError(path))
-    c.targets[t["id"]]["completedQty"]=0
-    c.targets[t["id"]]["watch"]=True
-    c.targets[t["id"]]["autoOrder"]=False
-    c.targets[t["id"]]["allowDelayedAvailability"]=False
-    mod.atomic_write_json(c.targets_path,c.targets)
+
+    assert "eu-west-par-a" in c.known_datacenters()
     c.poll_target(t["id"])
     assert c.targets[t["id"]]["lastState"]=="available"
     assert c.targets[t["id"]]["eligibleDatacenter"]==""
     assert c.targets[t["id"]]["dcDecision"]=="delayed_only_blocked"
+
+    c.targets[t["id"]]["allowDelayedAvailability"]=True
+    mod.atomic_write_json(c.targets_path,c.targets)
+    c.poll_target(t["id"])
+    assert c.targets[t["id"]]["eligibleDatacenter"]=="eu-west-par-a"
