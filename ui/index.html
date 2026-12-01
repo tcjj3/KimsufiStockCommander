@@ -397,6 +397,24 @@
     </div>
   </section>
 
+  <section class="panel" id="productPortfolioPanel">
+    <div class="panel-head">
+      <div>
+        <h2>OVH 服务器产品视图</h2>
+        <span class="hint">VPS 使用真实 plan×datacenter 规则；标准 Bare Metal 使用 dedicated availability 精确配置。当前阶段为只读发现/报价层，Eco 自动下单链保持不变。</span>
+      </div>
+      <button id="refreshProductCatalogs" type="button" data-admin-action="刷新全部产品目录">刷新全部产品目录</button>
+    </div>
+    <div id="productCatalogSummary" class="analytics-stats"><div class="muted">尚未启用附加产品族。</div></div>
+    <div class="table-scroll product-table-scroll">
+      <table class="product-table">
+        <thead><tr><th>产品族</th><th>系列 / Plan</th><th>配置</th><th>基础月价</th><th>可用位置</th><th>状态</th></tr></thead>
+        <tbody id="productRows"><tr><td colspan="6" class="muted">暂无附加产品目录</td></tr></tbody>
+      </table>
+    </div>
+    <div id="productCatalogNote" class="hint"></div>
+  </section>
+
   <section class="panel admin-surface" id="runtimeSettingsPanel" data-admin-surface="运行参数">
     <div class="panel-head"><h2>运行参数</h2><span id="settingsDirtyHint" class="hint"></span></div>
     <div class="grid settings-grid">
@@ -411,6 +429,14 @@
       <label>Country
         <input id="country" type="text" maxlength="8">
       </label>
+      <div>
+        <div class="small-title">OVH 产品族</div>
+        <div id="productFamilySettings" class="chips">
+          <label class="chip"><input type="checkbox" class="product-family-setting" value="eco" checked disabled> Eco 核心</label>
+          <label class="chip"><input type="checkbox" class="product-family-setting" value="vps"> VPS</label>
+          <label class="chip"><input type="checkbox" class="product-family-setting" value="baremetalServers"> 标准 Bare Metal</label>
+        </div>
+      </div>
       <div>
         <div class="small-title">OVH Eco 产品系列（可多选）</div>
         <div id="categorySettings" class="chips">

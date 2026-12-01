@@ -5,6 +5,7 @@ const $ = s => document.querySelector(s);
 const state = { data:null, analytics:null, replay:null, portfolioReplay:null, optimizer:null, filter:{ram:new Set(),disk:new Set()}, ui:{settingsInitialized:false,dirtySections:new Set(),stateRefresh:null,analyticsRefresh:null,lastStateError:'',pendingTargets:new Map()}, auth:{required:null,authenticated:false,role:'',capabilities:[],baseToken:'',adminToken:'',waitPromise:null,waitResolve:null,dialogMandatory:false,storedTokenInvalid:false,adminAvailable:false,authMode:'',elevationPromise:null,elevationResolve:null,elevationReject:null,elevationContext:null} };
 const diskLabels = {nvme:'NVMe',ssd:'SATA SSD',hdd:'HDD',other:'Other'};
 const categoryLabels = {kimsufi:'Kimsufi',soyoustart:'So you Start',rise:'Rise'};
+const productFamilyLabels = {eco:'OVH Eco',vps:'OVH VPS',baremetalServers:'OVH Bare Metal'};
 const notificationEventLabels = {
   AVAILABLE:'库存出现', DC_CHANGE:'机房变化', SOLD_OUT:'售罄', ORDER_SUCCESS:'下单成功',
   ORDER_MISS:'库存竞争失败', ORDER_REVIEW:'需要复核', BUDGET_BLOCKED:'预算阻止',
@@ -586,6 +587,43 @@ async function updatePriority(id,value){
   }catch(e){clearTargetPending(id);toast(e.message);await refreshState(false)}
 }
 
+
+function renderProductCatalogs(){
+  if(!state.data)return;
+  const catalogs=state.data.productCatalogs||{}, rt=state.data.runtime||{};
+  const rows=[];
+  for(const family of ['vps','baremetalServers']){
+    for(const row of (catalogs[family]||[]))rows.push(row);
+  }
+  const counts={vps:(catalogs.vps||[]).length,baremetalServers:(catalogs.baremetalServers||[]).length};
+  $('#productCatalogSummary').innerHTML=[
+    `<div class="stat"><span>VPS</span><strong>${counts.vps}</strong></div>`,
+    `<div class="stat"><span>标准 Bare Metal 配置</span><strong>${counts.baremetalServers}</strong></div>`,
+    `<div class="stat"><span>可立即/可下单</span><strong>${rows.filter(x=>['available','in_stock','orderable'].includes(x.status)).length}</strong></div>`
+  ].join('');
+  const shown=rows.slice(0,600);
+  $('#productRows').innerHTML=shown.length?shown.map(r=>{
+    const family=r.productFamily||'';
+    const config=family==='vps'
+      ? `OS ${Number((r.osChoices||[]).length)} 种 · Catalog DC ${Number((r.catalogDatacenters||[]).length)}`
+      : `${esc(r.memory||'默认内存')} · ${esc(r.storage||r.systemStorage||'默认存储')}`;
+    const price=r.monthlyPrice===null||r.monthlyPrice===undefined?'—':`${esc(r.currency||'')} ${Number(r.monthlyPrice).toFixed(2)}`;
+    const dcs=(r.datacenters||[]).map(x=>String(x).toUpperCase()).join(', ')||'—';
+    const err=r.availabilityError||'';
+    return `<tr>
+      <td>${esc(productFamilyLabels[family]||family)}</td>
+      <td><strong>${esc(r.name||r.planCode)}</strong><div class="mono muted">${esc(r.range?`${r.range} · ${r.planCode}`:r.planCode)}</div></td>
+      <td>${config}</td><td>${price}</td><td>${esc(dcs)}</td>
+      <td><span class="orderability ${['available','in_stock'].includes(r.status)?'yes':(r.status==='orderable'?'ghost':'unknown')}">${esc(r.status||'unknown')}</span>${err?`<div class="ghost-note">${esc(err)}</div>`:''}</td>
+    </tr>`;
+  }).join(''):'<tr><td colspan="6" class="muted">暂无附加产品目录。请在运行参数启用 VPS / 标准 Bare Metal。</td></tr>';
+  const errors=rt.productCatalogErrors||{};
+  const notes=[];
+  if(Object.keys(errors).length)notes.push('目录错误：'+Object.entries(errors).map(([k,v])=>`${productFamilyLabels[k]||k}: ${v}`).join(' | '));
+  if(rows.length>shown.length)notes.push(`UI 仅显示前 ${shown.length}/${rows.length} 行；后端缓存保留全部结果。`);
+  $('#productCatalogNote').textContent=notes.join(' ');
+}
+
 function renderStatus(){
   const d=state.data, rt=d.runtime, s=d.settings;
   const arm=$('#globalArm'); arm.checked=!!s.autoOrderArmed; arm.closest('.arm-switch').classList.toggle('armed',arm.checked);
@@ -652,6 +690,8 @@ function renderSettings(force=false){
     $('#exePath').value=s.exe||''; $('#endpoint').value=s.endpoint; $('#country').value=s.country;
     const categories=new Set(s.categories||[s.category||'kimsufi']);
     document.querySelectorAll('.category-setting').forEach(x=>{x.checked=categories.has(x.value)});
+    const productFamilies=new Set(s.productFamilies||['eco']);
+    document.querySelectorAll('.product-family-setting').forEach(x=>{x.checked=x.value==='eco'||productFamilies.has(x.value)});
     $('#pollInterval').value=s.pollIntervalSeconds; $('#catalogInterval').value=s.catalogRefreshSeconds;
     $('#priceDuration').value=s.orderDefaults.priceDuration||''; $('#priceMode').value=s.orderDefaults.priceMode||'';
     renderGlobalPaymentProfiles(s.orderDefaults.priceDuration||'',s.orderDefaults.priceMode||'');
@@ -1058,6 +1098,7 @@ async function refreshState(rebuild=true,forceSettings=false){
         fresh={
           ...previous,...fresh,
           catalog:previous.catalog||[],
+          productCatalogs:previous.productCatalogs||{},
           paymentProfiles:previous.paymentProfiles||{},
           configurationPricePreviews:previous.configurationPricePreviews||{},
           configurationMonthlyPricePreviews:previous.configurationMonthlyPricePreviews||{},
@@ -1071,6 +1112,7 @@ async function refreshState(rebuild=true,forceSettings=false){
       renderSettings(forceSettings);
       if(rebuild||oldCatalogLen!==(state.data.catalog||[]).length)buildFilterControls();
       renderTable();
+      renderProductCatalogs();
       if(state.data.runtime.catalogError)toast('目录错误：'+state.data.runtime.catalogError);
       if(catalogChanged)setTimeout(()=>{void refreshState(true)},0);
       return fresh;
@@ -1084,6 +1126,7 @@ async function refreshState(rebuild=true,forceSettings=false){
   try{return await task}finally{if(state.ui.stateRefresh===task)state.ui.stateRefresh=null}
 }
 
+$('#refreshProductCatalogs').addEventListener('click',async()=>{try{await api('/api/catalog/refresh','POST',{});toast('已请求刷新全部产品目录');setTimeout(()=>refreshState(true),1200)}catch(e){toast(e.message)}});
 $('#search').addEventListener('input',renderTable); $('#categoryFilter').addEventListener('change',renderTable); $('#stockFilter').addEventListener('change',renderTable); $('#orderabilityFilter').addEventListener('change',renderTable);
 $('#priceMin').addEventListener('input',renderTable); $('#priceMax').addEventListener('input',renderTable); $('#diskMode').addEventListener('change',renderTable);
 $('#resetFilters').addEventListener('click',()=>{$('#search').value='';$('#categoryFilter').value='all';$('#stockFilter').value='all';$('#orderabilityFilter').value='all';$('#priceMin').value='';$('#priceMax').value='';state.filter.ram.clear();state.filter.disk.clear();buildFilterControls();renderTable()});
@@ -1173,18 +1216,20 @@ $('#saveSettings').addEventListener('click',async()=>{
     const oldExe=state.data?.settings?.exe||'';
     const oldEndpoint=state.data?.settings?.endpoint,oldCountry=state.data?.settings?.country;
     const oldCategories=(state.data?.settings?.categories||[state.data?.settings?.category||'kimsufi']).join(',');
+    const oldProductFamilies=(state.data?.settings?.productFamilies||['eco']).join(',');
     const hadProfiles=(state.data?.paymentProfiles?.cachedPlanCount||0)>0;
     const newExe=$('#exePath').value.trim();
     const newEndpoint=$('#endpoint').value,newCountry=$('#country').value.trim().toUpperCase();
     const newCategories=[...document.querySelectorAll('.category-setting:checked')].map(x=>x.value);
+    const newProductFamilies=['eco',...document.querySelectorAll('.product-family-setting:checked')].map(x=>x.value).filter(x=>x!=='eco');
     if(!newCategories.length){toast('至少选择一个 OVH Eco 产品系列');return}
-    const result=await api('/api/settings','POST',{exe:newExe,endpoint:newEndpoint,country:newCountry,categories:newCategories,pollIntervalSeconds:n($('#pollInterval').value,30),catalogRefreshSeconds:n($('#catalogInterval').value,900),orderDefaults:{priceDuration:$('#priceDuration').value.trim(),priceMode:$('#priceMode').value.trim(),autoPay:$('#autoPay').checked,catalogMonthlyPriceCap:n($('#orderPriceCap').value,0)}},12000);
+    const result=await api('/api/settings','POST',{exe:newExe,endpoint:newEndpoint,country:newCountry,categories:newCategories,productFamilies:newProductFamilies,pollIntervalSeconds:n($('#pollInterval').value,30),catalogRefreshSeconds:n($('#catalogInterval').value,900),orderDefaults:{priceDuration:$('#priceDuration').value.trim(),priceMode:$('#priceMode').value.trim(),autoPay:$('#autoPay').checked,catalogMonthlyPriceCap:n($('#orderPriceCap').value,0)}},12000);
     applySavedSettings(result,'runtime');
-    if(oldExe===newExe&&oldEndpoint===newEndpoint&&oldCountry===newCountry&&oldCategories===newCategories.join(',')&&hadProfiles){
+    if(oldExe===newExe&&oldEndpoint===newEndpoint&&oldCountry===newCountry&&oldCategories===newCategories.join(',')&&oldProductFamilies===newProductFamilies.join(',')&&hadProfiles){
       try{await api('/api/prices/config-scan','POST',{force:true},180000)}catch(e){toast('运行参数已保存；配置价格刷新失败：'+e.message)}
     }
     setTimeout(()=>{void refreshState(true)},1200);
-    const scopeChanged=oldExe!==newExe||oldEndpoint!==newEndpoint||oldCountry!==newCountry||oldCategories!==newCategories.join(',');
+    const scopeChanged=oldExe!==newExe||oldEndpoint!==newEndpoint||oldCountry!==newCountry||oldCategories!==newCategories.join(',')||oldProductFamilies!==newProductFamilies.join(',');
     toast(scopeChanged?'运行参数已保存；产品目录范围已变化，正在刷新目录':'运行参数已保存');
   }catch(e){toast(e.message)}
 });

@@ -65,6 +65,24 @@ CATEGORY_LABELS = {
     "soyoustart": "So you Start",
     "rise": "Rise",
 }
+SUPPORTED_PRODUCT_FAMILIES = ("eco", "vps", "baremetalServers")
+PRODUCT_FAMILY_LABELS = {
+    "eco": "OVH Eco",
+    "vps": "OVH VPS",
+    "baremetalServers": "OVH Bare Metal",
+}
+
+
+def normalize_product_families(values: Any) -> list[str]:
+    raw = values if isinstance(values, (list, tuple, set)) else ([values] if values not in (None, "") else [])
+    out: list[str] = []
+    for value in raw:
+        key = str(value or "").strip()
+        if key in SUPPORTED_PRODUCT_FAMILIES and key not in out:
+            out.append(key)
+    if "eco" not in out:
+        out.insert(0, "eco")
+    return out or ["eco"]
 
 
 def normalize_category_key(value: Any) -> str:
@@ -85,12 +103,150 @@ def normalize_categories(values: Any, legacy: Any = "kimsufi") -> list[str]:
     return out
 
 
+
+def _availability_token_orderable(value: Any) -> bool:
+    token = str(value or "").strip()
+    return bool(token) and token.lower() not in {"unavailable", "unknown", "comingsoon", "coming_soon", "none", "null"}
+
+
+def normalize_vps_datacenter_rules(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        rows = raw.get("datacenters")
+        if not isinstance(rows, list):
+            rows = raw.get("result")
+        if not isinstance(rows, list):
+            rows = [raw] if any(k in raw for k in ("code", "dcCode", "datacenter")) else []
+    elif isinstance(raw, list):
+        rows = raw
+    else:
+        rows = []
+    out: list[dict[str, Any]] = []
+    available: list[str] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("code") or item.get("dcCode") or item.get("datacenter") or item.get("name") or "").strip()
+        if not code:
+            continue
+        linux_obj = item.get("linux") if isinstance(item.get("linux"), dict) else {}
+        windows_obj = item.get("windows") if isinstance(item.get("windows"), dict) else {}
+        linux = str(item.get("linuxStatus") or linux_obj.get("status") or item.get("status") or "").strip()
+        windows = str(item.get("windowsStatus") or windows_obj.get("status") or item.get("status") or "").strip()
+        is_available = linux.lower() == "available" or windows.lower() == "available" or str(item.get("status","")).lower() == "available"
+        row = {"code": code.lower(), "linuxStatus": linux, "windowsStatus": windows, "available": is_available}
+        out.append(row)
+        if is_available and row["code"] not in available:
+            available.append(row["code"])
+    return {"datacenters": out, "availableDatacenters": available}
+
+
+def _catalog_config_values(catalog: Any, plan_code: str, label: str) -> list[str]:
+    values: list[str] = []
+    plan = str(plan_code or "")
+    target = str(label or "")
+
+    def add(value: Any) -> None:
+        if isinstance(value, str):
+            s = value.strip()
+            if s and s not in values:
+                values.append(s)
+        elif isinstance(value, dict):
+            for k in ("value", "code", "name", "id"):
+                if isinstance(value.get(k), str):
+                    add(value.get(k))
+                    break
+        elif isinstance(value, list):
+            for x in value:
+                add(x)
+
+    def walk(node: Any, active_plan: bool = False) -> None:
+        if isinstance(node, dict):
+            here_plan = active_plan or str(node.get("planCode") or node.get("code") or "") == plan
+            node_label = str(node.get("label") or node.get("name") or node.get("key") or "")
+            if here_plan and node_label == target:
+                for key in ("values", "allowedValues", "choices", "options", "value"):
+                    if key in node:
+                        add(node.get(key))
+            for key, value in node.items():
+                if here_plan and key == target:
+                    add(value)
+                if isinstance(value, (dict, list)):
+                    walk(value, here_plan)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, active_plan)
+
+    walk(catalog, False)
+    return values
+
+
+def classify_baremetal_range(plan_code: str) -> str:
+    pc = str(plan_code or "").lower()
+    if "advance" in pc or re.search(r"\badv", pc):
+        return "Advance"
+    if "scale" in pc:
+        return "Scale"
+    if "highgrade" in pc or "hgr" in pc:
+        return "High Grade"
+    if "game" in pc:
+        return "Game"
+    if "stor" in pc:
+        return "Storage"
+    if "hci" in pc:
+        return "HCI"
+    if "sds" in pc:
+        return "SDS"
+    return "Bare Metal"
+
+
+def normalize_baremetal_availability(raw: Any, *, plan_code: str = "") -> list[dict[str, Any]]:
+    rows = raw if isinstance(raw, list) else []
+    result: list[dict[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        plan = str(item.get("planCode") or plan_code or "").strip()
+        if plan_code and plan and plan != plan_code:
+            continue
+        memory = str(item.get("memory") or "")
+        storage = str(item.get("storage") or "")
+        system_storage = str(item.get("systemStorage") or "")
+        fqn = str(item.get("fqn") or "")
+        dcs: list[dict[str, str]] = []
+        orderable: list[str] = []
+        in_stock: list[str] = []
+        for dc in item.get("datacenters", []) or []:
+            if not isinstance(dc, dict):
+                continue
+            code = str(dc.get("datacenter") or dc.get("code") or "").strip().lower()
+            status = str(dc.get("availability") or dc.get("status") or "").strip()
+            if not code:
+                continue
+            dcs.append({"code": code, "availability": status})
+            if _availability_token_orderable(status):
+                orderable.append(code)
+                if re.match(r"(?i)^1H(?:-|$)", status):
+                    in_stock.append(code)
+        result.append({
+            "fqn": fqn or "|".join((plan, memory, storage, system_storage)),
+            "planCode": plan,
+            "memory": memory,
+            "storage": storage,
+            "systemStorage": system_storage,
+            "datacenters": dcs,
+            "orderableDatacenters": list(dict.fromkeys(orderable)),
+            "inStockDatacenters": list(dict.fromkeys(in_stock)),
+        })
+    return result
+
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "exe": str(Path.home() / "go" / "bin" / "kimsufi-notifier.exe"),
     "endpoint": "ovh-eu",
     "country": "IE",
     "category": "kimsufi",  # legacy single-category compatibility
     "categories": ["kimsufi"],
+    "productFamilies": ["eco"],
     "pollIntervalSeconds": 30,
     "catalogRefreshSeconds": 900,
     "catalogWorkers": 4,
@@ -325,6 +481,7 @@ class Commander:
         self.config_price_cache_path = self.data / "config-price-cache.json"
         self.ovh_pricing_cache_path = self.data / "ovh-pricing-cache.json"
         self.catalog_option_cache_path = self.data / "catalog-option-cache.json"
+        self.product_catalog_path = self.data / "product-catalog-cache.json"
 
         self.demo = demo
         raw_settings = load_json(self.settings_path, {})
@@ -338,8 +495,14 @@ class Commander:
                 self.settings.get("categories"), self.settings.get("category", "kimsufi")
             )
         self.settings["category"] = self.settings["categories"][0]
+        self.settings["productFamilies"] = normalize_product_families(self.settings.get("productFamilies"))
         self.targets: dict[str, dict[str, Any]] = load_json(self.targets_path, {})
         self.catalog: list[dict[str, Any]] = load_json(self.catalog_path, [])
+        self.product_catalogs: dict[str, list[dict[str, Any]]] = load_json(self.product_catalog_path, {})
+        if not isinstance(self.product_catalogs, dict):
+            self.product_catalogs = {}
+        self.product_catalog_updated_at: dict[str, str] = {}
+        self.product_catalog_errors: dict[str, str] = {}
         self.price_cache: dict[str, dict[str, Any]] = load_json(self.price_cache_path, {})
         if not isinstance(self.price_cache, dict):
             self.price_cache = {}
@@ -2355,6 +2518,7 @@ class Commander:
         finally:
             with self.state_lock:
                 self.catalog_refreshing = False
+        self.refresh_product_catalogs()
 
     # ---------- targets ----------
 
@@ -2565,11 +2729,15 @@ class Commander:
             atomic_write_json(self.targets_path, self.targets)
             return dict(t)
 
-    def _price_cache_key(self, plan_code: str) -> str:
-        return f"{self.settings.get('endpoint','')}|{self.settings.get('country','')}|{plan_code}"
+    def _product_price_cache_key(self, product: str, plan_code: str) -> str:
+        base = f"{self.settings.get('endpoint','')}|{self.settings.get('country','')}"
+        return f"{base}|{plan_code}" if product == "eco" else f"{base}|{product}|{plan_code}"
 
-    def _ovh_pricing_cache_key(self, plan_code: str) -> str:
-        return f"{self.settings.get('endpoint','')}|{self.settings.get('country','')}|{plan_code}"
+    def _price_cache_key(self, plan_code: str, product: str = "eco") -> str:
+        return self._product_price_cache_key(product, plan_code)
+
+    def _ovh_pricing_cache_key(self, plan_code: str, product: str = "eco") -> str:
+        return self._product_price_cache_key(product, plan_code)
 
     def _catalog_option_cache_key(self, plan_code: str) -> str:
         return f"{self.settings.get('endpoint','')}|{self.settings.get('country','')}|{plan_code}"
@@ -2653,11 +2821,17 @@ class Commander:
             raise ValueError(f"unsupported OVH API endpoint for public pricing: {endpoint}")
         return base.rstrip("/")
 
+    def _ovh_public_url(self, path: str) -> str:
+        base = self._ovh_api_base()
+        if (path.startswith("/v1/") or path.startswith("/v2/")) and base.endswith("/1.0"):
+            base = base[:-4]
+        return base + path
+
     def _ovh_public_json(
         self, method: str, path: str, *, query: dict[str, Any] | None = None,
         body: dict[str, Any] | None = None, timeout: int = 45
     ) -> Any:
-        url = self._ovh_api_base() + path
+        url = self._ovh_public_url(path)
         if query:
             url += "?" + urlencode({k: v for k, v in query.items() if v is not None})
         data = None if body is None else json.dumps(body).encode("utf-8")
@@ -2794,7 +2968,10 @@ class Commander:
                 })
         return {"planCode": plan_code, "updatedAt": now_iso(), "prices": base_prices, "options": options, "source": "demo"}
 
-    def refresh_public_pricing(self, plan_codes: list[str], *, force: bool = True) -> dict[str, str]:
+    def refresh_public_product_pricing(self, product: str, plan_codes: list[str], *, force: bool = True) -> dict[str, str]:
+        product = str(product or "eco")
+        if product not in SUPPORTED_PRODUCT_FAMILIES:
+            raise ValueError(f"unsupported OVH cart product: {product}")
         plans = sorted(set(str(x).strip() for x in plan_codes if str(x).strip()))
         if not plans:
             return {}
@@ -2803,16 +2980,17 @@ class Commander:
             with self.state_lock:
                 for plan in plans:
                     data = self._demo_public_pricing(plan)
-                    self.ovh_pricing_cache[self._ovh_pricing_cache_key(plan)] = data
-                    self.price_cache[self._price_cache_key(plan)] = {
-                        "planCode": plan, "updatedAt": data["updatedAt"], "prices": data["prices"], "source": "ovh-public-demo"
+                    data["productFamily"] = product
+                    self.ovh_pricing_cache[self._ovh_pricing_cache_key(plan, product)] = data
+                    self.price_cache[self._price_cache_key(plan, product)] = {
+                        "planCode": plan, "productFamily": product, "updatedAt": data["updatedAt"], "prices": data["prices"], "source": "ovh-public-demo"
                     }
                 atomic_write_json(self.ovh_pricing_cache_path, self.ovh_pricing_cache)
                 atomic_write_json(self.price_cache_path, self.price_cache)
             return errors
 
         if not force:
-            plans = [p for p in plans if self._ovh_pricing_cache_key(p) not in self.ovh_pricing_cache]
+            plans = [p for p in plans if self._ovh_pricing_cache_key(p, product) not in self.ovh_pricing_cache]
             if not plans:
                 return errors
 
@@ -2821,14 +2999,14 @@ class Commander:
             workers = max(1, min(4, int(self.settings.get("catalogWorkers", 4))))
 
             def fetch_plan(plan: str) -> tuple[str, dict[str, Any]]:
-                base_raw = self._ovh_public_json("GET", f"/order/cart/{cart_id}/eco", query={"planCode": plan})
-                options_raw = self._ovh_public_json("GET", f"/order/cart/{cart_id}/eco/options", query={"planCode": plan})
+                base_raw = self._ovh_public_json("GET", f"/order/cart/{cart_id}/{product}", query={"planCode": plan})
+                options_raw = self._ovh_public_json("GET", f"/order/cart/{cart_id}/{product}/options", query={"planCode": plan})
                 base_prices = self._normalize_public_base_prices(base_raw, plan)
                 options = self._normalize_public_options(options_raw)
                 if not base_prices:
-                    raise ValueError("OVH /eco returned no usable plan prices")
+                    raise ValueError(f"OVH /{product} returned no usable plan prices")
                 return plan, {
-                    "planCode": plan, "updatedAt": now_iso(), "prices": base_prices,
+                    "planCode": plan, "productFamily": product, "updatedAt": now_iso(), "prices": base_prices,
                     "options": options, "source": "ovh-public-cart-api",
                 }
 
@@ -2844,9 +3022,9 @@ class Commander:
                         errors[plan] = str(e)
             with self.state_lock:
                 for plan, data in fetched.items():
-                    self.ovh_pricing_cache[self._ovh_pricing_cache_key(plan)] = data
-                    self.price_cache[self._price_cache_key(plan)] = {
-                        "planCode": plan, "updatedAt": data["updatedAt"],
+                    self.ovh_pricing_cache[self._ovh_pricing_cache_key(plan, product)] = data
+                    self.price_cache[self._price_cache_key(plan, product)] = {
+                        "planCode": plan, "productFamily": product, "updatedAt": data["updatedAt"],
                         "prices": data["prices"], "source": "ovh-public-cart-api",
                     }
                 atomic_write_json(self.ovh_pricing_cache_path, self.ovh_pricing_cache)
@@ -2855,20 +3033,26 @@ class Commander:
             self._delete_public_pricing_cart(cart_id)
         return errors
 
-    def public_pricing(self, plan_code: str, *, force: bool = False) -> dict[str, Any]:
+    def refresh_public_pricing(self, plan_codes: list[str], *, force: bool = True) -> dict[str, str]:
+        return self.refresh_public_product_pricing("eco", plan_codes, force=force)
+
+    def public_product_pricing(self, product: str, plan_code: str, *, force: bool = False) -> dict[str, Any]:
         plan = str(plan_code or "").strip()
         if not plan:
             raise ValueError("planCode is required")
-        key = self._ovh_pricing_cache_key(plan)
+        key = self._ovh_pricing_cache_key(plan, product)
         cached = self.ovh_pricing_cache.get(key)
         if force:
-            errors = self.refresh_public_pricing([plan], force=True)
+            errors = self.refresh_public_product_pricing(product, [plan], force=True)
             if plan in errors:
                 raise ValueError(errors[plan])
             cached = self.ovh_pricing_cache.get(key)
         if not isinstance(cached, dict):
-            raise LookupError("OVH public pricing is not cached")
+            raise LookupError(f"OVH public pricing is not cached for {product}")
         return cached
+
+    def public_pricing(self, plan_code: str, *, force: bool = False) -> dict[str, Any]:
+        return self.public_product_pricing("eco", plan_code, force=force)
 
     def list_prices(self, plan_code: str, *, force: bool = True) -> list[dict[str, Any]]:
         plan_code = str(plan_code).strip()
@@ -3282,6 +3466,169 @@ class Commander:
         return {"row":row,"planCode":plan,"catalogOptions":catalog_meta,"rawCartOptions":pricing.get("options",[]),
                 "planPrices":pricing.get("prices",[]),"monthlyEstimate":monthly,"periodEstimate":period,
                 "orderability":self.catalog_row_orderability(row)}
+
+
+    def _product_plan_monthly_default(self, plan: dict[str, Any]) -> tuple[float | None, str]:
+        prices = self._normalize_public_base_prices([plan], str(plan.get("planCode", "") or ""))
+        preferred = next((x for x in prices if x.get("duration") == "P1M" and x.get("mode") == "default"), None)
+        if preferred is None and prices:
+            preferred = prices[0]
+        if not preferred:
+            return None, ""
+        return float(preferred.get("amount") or 0), str(preferred.get("currency") or "")
+
+    def refresh_vps_catalog(self) -> list[dict[str, Any]]:
+        cart_id = self._create_public_pricing_cart()
+        try:
+            raw_plans = self._ovh_public_json("GET", f"/order/cart/{cart_id}/vps")
+            plans = raw_plans if isinstance(raw_plans, list) else []
+            try:
+                public_catalog = self._ovh_public_json(
+                    "GET", "/order/catalog/public/vps",
+                    query={"ovhSubsidiary": str(self.settings.get("country", "IE"))},
+                )
+            except Exception:
+                public_catalog = {}
+            workers = max(1, min(6, int(self.settings.get("catalogWorkers", 4))))
+
+            def build(plan: dict[str, Any]) -> dict[str, Any]:
+                code = str(plan.get("planCode", "") or "")
+                if not code:
+                    raise ValueError("VPS plan without planCode")
+                rule_error = ""
+                try:
+                    rules_raw = self._ovh_public_json(
+                        "GET", "/v1/vps/order/rule/datacenter",
+                        query={"ovhSubsidiary": str(self.settings.get("country", "IE")), "planCode": code},
+                    )
+                    rules = normalize_vps_datacenter_rules(rules_raw)
+                except Exception as e:
+                    rules = {"datacenters": [], "availableDatacenters": []}
+                    rule_error = str(e)
+                amount, currency = self._product_plan_monthly_default(plan)
+                available = list(rules.get("availableDatacenters", []) or [])
+                return {
+                    "id": f"vps|{code}",
+                    "productFamily": "vps",
+                    "productLabel": PRODUCT_FAMILY_LABELS["vps"],
+                    "planCode": code,
+                    "name": str(plan.get("productName") or code),
+                    "productType": str(plan.get("productType") or ""),
+                    "monthlyPrice": amount,
+                    "currency": currency,
+                    "status": "available" if available else ("unknown" if rule_error else "unavailable"),
+                    "datacenters": available,
+                    "datacenterRules": list(rules.get("datacenters", []) or []),
+                    "osChoices": _catalog_config_values(public_catalog, code, "vps_os"),
+                    "catalogDatacenters": [x.lower() for x in _catalog_config_values(public_catalog, code, "vps_datacenter")],
+                    "availabilityError": rule_error,
+                }
+
+            rows: list[dict[str, Any]] = []
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = [pool.submit(build, p) for p in plans if isinstance(p, dict)]
+                for fut in as_completed(futs):
+                    rows.append(fut.result())
+            rows.sort(key=lambda x: (str(x.get("name", "")), str(x.get("planCode", ""))))
+            return rows
+        finally:
+            self._delete_public_pricing_cart(cart_id)
+
+    def refresh_baremetal_catalog(self) -> list[dict[str, Any]]:
+        cart_id = self._create_public_pricing_cart()
+        try:
+            raw_plans = self._ovh_public_json("GET", f"/order/cart/{cart_id}/baremetalServers")
+            plans = [x for x in (raw_plans if isinstance(raw_plans, list) else []) if isinstance(x, dict)]
+            workers = max(1, min(6, int(self.settings.get("catalogWorkers", 4))))
+
+            def build_plan(plan: dict[str, Any]) -> list[dict[str, Any]]:
+                code = str(plan.get("planCode", "") or "")
+                if not code:
+                    return []
+                amount, currency = self._product_plan_monthly_default(plan)
+                try:
+                    avail_raw = self._ovh_public_json(
+                        "GET", "/dedicated/server/datacenter/availabilities",
+                        query={"planCode": code},
+                    )
+                    configs = normalize_baremetal_availability(avail_raw, plan_code=code)
+                    error = ""
+                except Exception as e:
+                    configs = []
+                    error = str(e)
+                if not configs:
+                    configs = [{
+                        "fqn": code, "planCode": code, "memory": "", "storage": "",
+                        "systemStorage": "", "datacenters": [], "orderableDatacenters": [],
+                        "inStockDatacenters": [],
+                    }]
+                out: list[dict[str, Any]] = []
+                for cfg in configs:
+                    orderable = list(cfg.get("orderableDatacenters", []) or [])
+                    instock = list(cfg.get("inStockDatacenters", []) or [])
+                    fqn = str(cfg.get("fqn") or code)
+                    out.append({
+                        "id": f"baremetalServers|{fqn}",
+                        "productFamily": "baremetalServers",
+                        "productLabel": PRODUCT_FAMILY_LABELS["baremetalServers"],
+                        "range": classify_baremetal_range(code),
+                        "planCode": code,
+                        "name": str(plan.get("productName") or code),
+                        "productType": str(plan.get("productType") or ""),
+                        "memory": str(cfg.get("memory") or ""),
+                        "storage": str(cfg.get("storage") or ""),
+                        "systemStorage": str(cfg.get("systemStorage") or ""),
+                        "monthlyPrice": amount,
+                        "currency": currency,
+                        "status": "in_stock" if instock else ("orderable" if orderable else ("unknown" if error else "unavailable")),
+                        "datacenters": instock or orderable,
+                        "availability": list(cfg.get("datacenters", []) or []),
+                        "availabilityError": error,
+                    })
+                return out
+
+            rows: list[dict[str, Any]] = []
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = [pool.submit(build_plan, p) for p in plans]
+                for fut in as_completed(futs):
+                    rows.extend(fut.result())
+            rows.sort(key=lambda x: (str(x.get("range", "")), str(x.get("name", "")), str(x.get("memory", "")), str(x.get("storage", ""))))
+            return rows
+        finally:
+            self._delete_public_pricing_cart(cart_id)
+
+    def refresh_product_catalogs(self) -> dict[str, Any]:
+        families = normalize_product_families(self.settings.get("productFamilies"))
+        results: dict[str, list[dict[str, Any]]] = {}
+        errors: dict[str, str] = {}
+        for family in families:
+            if family == "eco":
+                continue
+            try:
+                rows = self.refresh_vps_catalog() if family == "vps" else self.refresh_baremetal_catalog()
+                results[family] = rows
+                self.product_catalog_updated_at[family] = now_iso()
+                self.product_catalog_errors.pop(family, None)
+            except Exception as e:
+                errors[family] = str(e)
+                self.product_catalog_errors[family] = str(e)
+                self.log_error(f"product catalog {family}: {traceback.format_exc()}")
+        with self.state_lock:
+            for family in SUPPORTED_PRODUCT_FAMILIES:
+                if family == "eco":
+                    continue
+                if family in results:
+                    self.product_catalogs[family] = results[family]
+                elif family not in families:
+                    self.product_catalogs.pop(family, None)
+                    self.product_catalog_errors.pop(family, None)
+                    self.product_catalog_updated_at.pop(family, None)
+            atomic_write_json(self.product_catalog_path, self.product_catalogs)
+        return {
+            "families": families,
+            "counts": {k: len(v) for k, v in self.product_catalogs.items()},
+            "errors": dict(self.product_catalog_errors),
+        }
 
     def eco_compatibility_audit(
         self, *, categories: list[str] | None = None, sample_per_category: int = 1
@@ -4261,7 +4608,7 @@ class Commander:
         if bool(patch.get("autoOrderArmed")) and not self.storage_writable:
             raise ValueError("存储当前不可写；为避免无法持久化订单安全状态，自动下单总开关保持关闭。")
         allowed_top = {
-            "exe", "endpoint", "country", "category", "categories", "pollIntervalSeconds",
+            "exe", "endpoint", "country", "category", "categories", "productFamilies", "pollIntervalSeconds",
             "catalogRefreshSeconds", "catalogWorkers", "autoOrderArmed",
             "orderDefaults", "budgetPolicy", "notifications", "dcStrategy",
         }
@@ -4274,11 +4621,13 @@ class Commander:
             old_endpoint = str(self.settings.get("endpoint", ""))
             old_country = str(self.settings.get("country", ""))
             old_categories = tuple(normalize_categories(self.settings.get("categories"), self.settings.get("category")))
+            old_product_families = tuple(normalize_product_families(self.settings.get("productFamilies")))
             self.settings = deep_merge(self.settings, patch)
             self.settings["categories"] = normalize_categories(
                 self.settings.get("categories"), self.settings.get("category", "kimsufi")
             )
             self.settings["category"] = self.settings["categories"][0]
+            self.settings["productFamilies"] = normalize_product_families(self.settings.get("productFamilies"))
             self.settings["pollIntervalSeconds"] = max(10, min(3600, int(self.settings.get("pollIntervalSeconds", 30))))
             self.settings["catalogRefreshSeconds"] = max(60, min(86400, int(self.settings.get("catalogRefreshSeconds", 900))))
             self.settings["catalogWorkers"] = max(1, min(8, int(self.settings.get("catalogWorkers", 4))))
@@ -4329,6 +4678,7 @@ class Commander:
             catalog_scope_changed = (
                 ordering_context_changed
                 or old_categories != tuple(self.settings.get("categories", []))
+                or old_product_families != tuple(self.settings.get("productFamilies", []))
             )
             if cli_changed:
                 self.cli_capabilities = None
@@ -4432,6 +4782,8 @@ class Commander:
         runtime_base.update({
             "cliFound": self.cli_exists(),
             "cliCapabilities": dict(self.cli_capabilities or {"status": "not_probed"}),
+            "productCatalogUpdatedAt": dict(self.product_catalog_updated_at),
+            "productCatalogErrors": dict(self.product_catalog_errors),
             "authReady": ok,
             "missingCredentials": missing,
             "knownDatacenters": dcs,
@@ -4445,6 +4797,7 @@ class Commander:
             "demo": self.demo,
             "settings": settings,
             "catalog": catalog,
+            "productCatalogs": json.loads(json.dumps(self.product_catalogs)),
             "targets": targets,
             "budget": self.budget_summary(),
             "paymentProfiles": self.payment_profile_snapshot(catalog),
@@ -4548,6 +4901,8 @@ class Commander:
                                   if self.snapshot_cache is not None and self.snapshot_cache_at > 0 else None),
                 "cliFound": self.cli_exists(),
                 "cliCapabilities": dict(self.cli_capabilities or {"status": "not_probed"}),
+                "productCatalogUpdatedAt": dict(self.product_catalog_updated_at),
+                "productCatalogErrors": dict(self.product_catalog_errors),
                 "authReady": ok,
                 "missingCredentials": missing,
                 "knownDatacenters": sorted(set(KNOWN_DCS + [dc for row in self.catalog for dc in row.get("datacenters", [])])),
