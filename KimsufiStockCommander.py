@@ -45,7 +45,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
@@ -65,11 +65,12 @@ CATEGORY_LABELS = {
     "soyoustart": "So you Start",
     "rise": "Rise",
 }
-SUPPORTED_PRODUCT_FAMILIES = ("eco", "vps", "baremetalServers")
+SUPPORTED_PRODUCT_FAMILIES = ("eco", "vps", "baremetalServers", "publicCloud")
 PRODUCT_FAMILY_LABELS = {
     "eco": "OVH Eco",
     "vps": "OVH VPS",
     "baremetalServers": "OVH Bare Metal",
+    "publicCloud": "OVH Public Cloud",
 }
 
 
@@ -246,6 +247,110 @@ def normalize_baremetal_availability(raw: Any, *, plan_code: str = "") -> list[d
     return result
 
 
+
+def _cloud_stock_status(raw: Any, quota_status: str, region_activated: bool) -> str:
+    quota = str(quota_status or "").upper()
+    if quota == "INSUFFICIENT":
+        return "quota_blocked"
+    if not region_activated:
+        return "region_inactive"
+    token = str(raw or "").strip()
+    if not token:
+        return "unknown"
+    normalized = re.sub(r"[^a-z0-9]+", "_", token.lower()).strip("_")
+    if normalized in {"available", "in_stock", "instock", "ok"}:
+        return "available"
+    if normalized in {"unavailable", "out_of_stock", "outofstock", "no_stock", "nostock"}:
+        return "unavailable"
+    return normalized or "unknown"
+
+
+def flatten_cloud_instance_availability(raw: Any, flavors: Any, project_id: str) -> list[dict[str, Any]]:
+    """Flatten OVH v2 productAvailability INSTANCE rows into Commander display rows."""
+    groups = raw if isinstance(raw, list) else []
+    flavor_rows = flavors if isinstance(flavors, list) else []
+    by_name_region: dict[tuple[str, str], dict[str, Any]] = {}
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for flavor in flavor_rows:
+        if not isinstance(flavor, dict):
+            continue
+        name = str(flavor.get("name") or "").strip()
+        loc = flavor.get("location") if isinstance(flavor.get("location"), dict) else {}
+        region = str(loc.get("region") or loc.get("name") or "").strip()
+        if name and region:
+            by_name_region[(name.lower(), region.lower())] = flavor
+        if name:
+            by_name.setdefault(name.lower(), []).append(flavor)
+
+    instance_models: list[dict[str, Any]] = []
+    for group in groups:
+        if isinstance(group, dict) and str(group.get("type") or "").upper() == "INSTANCE":
+            instance_models.extend(x for x in (group.get("models") or []) if isinstance(x, dict))
+
+    rows: list[dict[str, Any]] = []
+    for model in instance_models:
+        name = str(model.get("name") or "").strip()
+        if not name:
+            continue
+        for location in model.get("locations", []) or []:
+            if not isinstance(location, dict):
+                continue
+            region = str(location.get("name") or location.get("region") or "").strip()
+            region_activated = bool(location.get("regionActivated"))
+            quota_status = str(location.get("quotaStatus") or "")
+            quota_limited_by = list(location.get("quotaLimitedBy") or [])
+            stock_obj = location.get("stockStatus")
+            stock_map = stock_obj if isinstance(stock_obj, dict) else {}
+            zones = [str(x) for x in (location.get("availabilityZones") or []) if x is not None and str(x)]
+            if not zones and stock_map:
+                zones = [str(x) for x in stock_map.keys() if str(x)]
+            if not zones:
+                zones = [""]
+
+            flavor = by_name_region.get((name.lower(), region.lower()))
+            if flavor is None:
+                candidates = by_name.get(name.lower(), [])
+                flavor = candidates[0] if len(candidates) == 1 else {}
+            flavor = flavor if isinstance(flavor, dict) else {}
+            flavor_location = flavor.get("location") if isinstance(flavor.get("location"), dict) else {}
+            for az in zones:
+                raw_stock = stock_map.get(az) if stock_map else (stock_obj if isinstance(stock_obj, str) else "")
+                status = _cloud_stock_status(raw_stock, quota_status, region_activated)
+                locator = az or region
+                rows.append({
+                    "id": f"publicCloud|{project_id}|{name}|{region}|{az or '-'}",
+                    "productFamily": "publicCloud",
+                    "productLabel": PRODUCT_FAMILY_LABELS["publicCloud"],
+                    "projectId": project_id,
+                    "planCode": name,
+                    "name": name,
+                    "flavorId": str(flavor.get("id") or ""),
+                    "region": region,
+                    "availabilityZone": az,
+                    "regionActivated": region_activated,
+                    "quotaStatus": quota_status,
+                    "quotaLimitedBy": quota_limited_by,
+                    "stockStatus": raw_stock,
+                    "status": status,
+                    "datacenters": [locator] if locator else [],
+                    "vcpus": int(flavor.get("vcpus") or 0),
+                    "ramMB": int(flavor.get("ram") or 0),
+                    "diskGB": int(flavor.get("disk") or 0),
+                    "ephemeralGB": int(flavor.get("ephemeral") or 0),
+                    "gpus": int(flavor.get("gpus") or 0),
+                    "isPublic": flavor.get("isPublic"),
+                    "flavorLocation": flavor_location,
+                    "monthlyPrice": None,
+                    "currency": "",
+                    "links": list(model.get("links") or []),
+                })
+    rows.sort(key=lambda x: (
+        0 if int(x.get("gpus") or 0) > 0 else 1,
+        str(x.get("name", "")), str(x.get("region", "")), str(x.get("availabilityZone", "")),
+    ))
+    return rows
+
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "exe": str(Path.home() / "go" / "bin" / "kimsufi-notifier.exe"),
     "endpoint": "ovh-eu",
@@ -253,6 +358,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "category": "kimsufi",  # legacy single-category compatibility
     "categories": ["kimsufi"],
     "productFamilies": ["eco"],
+    "cloudProjectService": "",
     "pollIntervalSeconds": 30,
     "catalogRefreshSeconds": 900,
     "catalogWorkers": 4,
@@ -502,6 +608,7 @@ class Commander:
             )
         self.settings["category"] = self.settings["categories"][0]
         self.settings["productFamilies"] = normalize_product_families(self.settings.get("productFamilies"))
+        self.settings["cloudProjectService"] = str(self.settings.get("cloudProjectService") or "").strip()
         self.targets: dict[str, dict[str, Any]] = load_json(self.targets_path, {})
         self.catalog: list[dict[str, Any]] = load_json(self.catalog_path, [])
         self.product_catalogs: dict[str, list[dict[str, Any]]] = load_json(self.product_catalog_path, {})
@@ -4066,6 +4173,37 @@ class Commander:
         finally:
             self._delete_public_pricing_cart(cart_id)
 
+
+    def _cloud_project_service(self) -> str:
+        return str(
+            self.settings.get("cloudProjectService")
+            or os.environ.get("OVH_CLOUD_PROJECT_SERVICE", "")
+            or ""
+        ).strip()
+
+    def refresh_public_cloud_catalog(self) -> list[dict[str, Any]]:
+        project = self._cloud_project_service()
+        if not project:
+            raise ValueError(
+                "Public Cloud requires cloudProjectService or OVH_CLOUD_PROJECT_SERVICE"
+            )
+        pid = quote(project, safe="")
+        availability = self._ovh_signed_json(
+            "GET",
+            f"/v2/publicCloud/project/{pid}/reference/productAvailability",
+            query={"type": "INSTANCE"},
+            timeout=60,
+        )
+        flavors = self._ovh_signed_json(
+            "GET",
+            f"/v2/publicCloud/project/{pid}/reference/instance/flavor",
+            timeout=60,
+        )
+        rows = flatten_cloud_instance_availability(availability, flavors, project)
+        if not rows:
+            raise ValueError("Public Cloud INSTANCE availability returned no usable rows")
+        return rows
+
     def refresh_product_catalogs(self) -> dict[str, Any]:
         families = normalize_product_families(self.settings.get("productFamilies"))
         results: dict[str, list[dict[str, Any]]] = {}
@@ -4074,7 +4212,14 @@ class Commander:
             if family == "eco":
                 continue
             try:
-                rows = self.refresh_vps_catalog() if family == "vps" else self.refresh_baremetal_catalog()
+                if family == "vps":
+                    rows = self.refresh_vps_catalog()
+                elif family == "baremetalServers":
+                    rows = self.refresh_baremetal_catalog()
+                elif family == "publicCloud":
+                    rows = self.refresh_public_cloud_catalog()
+                else:
+                    raise ValueError(f"unsupported product family: {family}")
                 results[family] = rows
                 self.product_catalog_updated_at[family] = now_iso()
                 self.product_catalog_errors.pop(family, None)
@@ -5778,7 +5923,7 @@ class Commander:
         if bool(patch.get("autoOrderArmed")) and not self.storage_writable:
             raise ValueError("存储当前不可写；为避免无法持久化订单安全状态，自动下单总开关保持关闭。")
         allowed_top = {
-            "exe", "endpoint", "country", "category", "categories", "productFamilies", "pollIntervalSeconds",
+            "exe", "endpoint", "country", "category", "categories", "productFamilies", "cloudProjectService", "pollIntervalSeconds",
             "catalogRefreshSeconds", "catalogWorkers", "autoOrderArmed",
             "orderDefaults", "budgetPolicy", "notifications", "dcStrategy",
         }
@@ -5792,12 +5937,14 @@ class Commander:
             old_country = str(self.settings.get("country", ""))
             old_categories = tuple(normalize_categories(self.settings.get("categories"), self.settings.get("category")))
             old_product_families = tuple(normalize_product_families(self.settings.get("productFamilies")))
+            old_cloud_project = str(self.settings.get("cloudProjectService") or "")
             self.settings = deep_merge(self.settings, patch)
             self.settings["categories"] = normalize_categories(
                 self.settings.get("categories"), self.settings.get("category", "kimsufi")
             )
             self.settings["category"] = self.settings["categories"][0]
             self.settings["productFamilies"] = normalize_product_families(self.settings.get("productFamilies"))
+            self.settings["cloudProjectService"] = str(self.settings.get("cloudProjectService") or "").strip()[:256]
             self.settings["pollIntervalSeconds"] = max(10, min(3600, int(self.settings.get("pollIntervalSeconds", 30))))
             self.settings["catalogRefreshSeconds"] = max(60, min(86400, int(self.settings.get("catalogRefreshSeconds", 900))))
             self.settings["catalogWorkers"] = max(1, min(8, int(self.settings.get("catalogWorkers", 4))))
@@ -5849,6 +5996,7 @@ class Commander:
                 ordering_context_changed
                 or old_categories != tuple(self.settings.get("categories", []))
                 or old_product_families != tuple(self.settings.get("productFamilies", []))
+                or old_cloud_project != str(self.settings.get("cloudProjectService") or "")
             )
             if cli_changed:
                 self.cli_capabilities = None

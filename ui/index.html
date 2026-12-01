@@ -401,7 +401,7 @@
     <div class="panel-head">
       <div>
         <h2>OVH 服务器产品视图</h2>
-        <span class="hint">VPS 使用真实 plan×datacenter 规则；标准 Bare Metal 使用 dedicated availability 精确配置。当前阶段为只读发现/报价层，Eco 自动下单链保持不变。</span>
+        <span class="hint">Eco / VPS / 标准 Bare Metal 已接入监控与订单适配层；Public Cloud 使用项目级 productAvailability + flavor reference，只读展示 Compute/GPU 的 region/AZ stock 与 quota，暂不自动创建实例。</span>
       </div>
       <button id="refreshProductCatalogs" type="button" data-admin-action="刷新全部产品目录">刷新全部产品目录</button>
     </div>
@@ -435,8 +435,12 @@
           <label class="chip"><input type="checkbox" class="product-family-setting" value="eco" checked disabled> Eco 核心</label>
           <label class="chip"><input type="checkbox" class="product-family-setting" value="vps"> VPS</label>
           <label class="chip"><input type="checkbox" class="product-family-setting" value="baremetalServers"> 标准 Bare Metal</label>
+          <label class="chip"><input type="checkbox" class="product-family-setting" value="publicCloud"> Public Cloud Compute / GPU</label>
         </div>
       </div>
+      <label>Public Cloud Project ID
+        <input id="cloudProjectService" type="text" placeholder="留空则读取 OVH_CLOUD_PROJECT_SERVICE">
+      </label>
       <div>
         <div class="small-title">OVH Eco 产品系列（可多选）</div>
         <div id="categorySettings" class="chips">
