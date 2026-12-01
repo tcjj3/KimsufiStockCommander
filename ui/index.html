@@ -477,6 +477,7 @@
     <div class="dialog-actions">
       <button id="saveSettings" class="primary" data-admin-action="保存运行参数">保存运行参数</button>
       <button id="runEcoCompatAudit" class="secondary" type="button">运行 OVH Eco 真实兼容性自检</button>
+      <button id="runCloudCompatAudit" class="secondary" type="button">运行 Public Cloud 项目兼容性自检</button>
     </div>
     <p class="hint">兼容性自检使用<strong>已保存</strong>的 CLI / Endpoint / Country / 产品系列设置；会创建匿名公共 cart 读取价格、Option 与 required configuration，但不会读取 OVH 凭证、不会 assign cart、不会 checkout 或支付。</p>
     <p class="hint">OVH_APP_KEY / OVH_APP_SECRET / OVH_CONSUMER_KEY 只从服务器进程环境变量读取，不写入浏览器或配置文件。“配置月租价格上限”按 P1M/default 的精确配置月价做初筛；如果配置月价未知且启用了上限，自动下单会保守阻止。预算预检和主表周期价都使用同一套 OVH public cart API 原始价格模型。价格均为未税估算，setup fee/其他一次性费用若 CLI 未暴露，不纳入该数值，需由固定/百分比预算缓冲覆盖。</p>

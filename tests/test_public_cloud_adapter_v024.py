@@ -95,3 +95,10 @@ with tempfile.TemporaryDirectory() as td:
     assert report["summary"]["availableGpuRows"]==1
     assert report["candidates"][0]["sampleImages"][0]["name"]=="Debian 13"
     assert all(call[0]=="GET" for call in calls)
+
+html=(root/"ui"/"index.html").read_text(encoding="utf-8")
+js=(root/"ui"/"app.js").read_text(encoding="utf-8")
+assert 'id="runCloudCompatAudit"' in html
+assert "/api/diagnostics/public-cloud-compat" in js
+assert "只执行 signed GET" in js
+print("v0.24 Public Cloud compatibility audit regression: OK")

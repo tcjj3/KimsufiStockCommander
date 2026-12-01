@@ -1255,6 +1255,24 @@ $('#saveBudget').addEventListener('click',async()=>{
     toast('预算策略已保存');
   }catch(e){toast(e.message)}
 });
+$('#runCloudCompatAudit').addEventListener('click',async()=>{
+  const btn=$('#runCloudCompatAudit');
+  $('#diagnosticTitle').textContent='Public Cloud 项目兼容性自检';
+  $('#diagnosticText').textContent='正在读取项目 availability / flavor / image…\n\n只执行 signed GET，不会创建、修改或删除 instance。';
+  $('#diagnosticDialog').showModal();
+  try{
+    btn.disabled=true;btn.textContent='Public Cloud 自检中…';
+    const report=await api('/api/diagnostics/public-cloud-compat','POST',{},180000);
+    $('#diagnosticText').textContent=JSON.stringify(report,null,2);
+    const s=report.summary||{};
+    toast('Cloud 自检：可行动 '+Number(s.actionableCandidateRows||0)+' · GPU 可用 '+Number(s.availableGpuRows||0)+' · quota 阻断 '+Number(s.quotaBlockedRows||0));
+  }catch(e){
+    $('#diagnosticText').textContent='Public Cloud 自检失败：\n'+String(e?.message||e);
+    toast('Public Cloud 自检失败：'+String(e?.message||e));
+  }finally{
+    btn.disabled=false;btn.textContent='运行 Public Cloud 项目兼容性自检';
+  }
+});
 $('#runEcoCompatAudit').addEventListener('click',async()=>{
   const btn=$('#runEcoCompatAudit');
   const categories=state.data?.settings?.categories||[state.data?.settings?.category||'kimsufi'];
