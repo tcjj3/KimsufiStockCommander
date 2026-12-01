@@ -75,3 +75,18 @@ js=(root/"ui"/"app.js").read_text(encoding="utf-8")
 assert 'id="baremetalTargetDialog"' in html
 assert "openBaremetalTarget" in js and "productFamily:'baremetalServers'" in js
 print("v0.23 Bare Metal target/order adapter regression: OK")
+
+    assert "gra" in c.known_datacenters()
+    c._ovh_public_json=lambda method,path,query=None,body=None,timeout=45: [{
+      "fqn":"25adv-demo.ram.storage","planCode":"25adv-demo","memory":"ram-64g-ecc-4800","storage":"softraid-2x960nvme",
+      "datacenters":[{"datacenter":"eu-west-par-a","availability":"72H"}],
+    }] if path=="/dedicated/server/datacenter/availabilities" else (_ for _ in ()).throw(AssertionError(path))
+    c.targets[t["id"]]["completedQty"]=0
+    c.targets[t["id"]]["watch"]=True
+    c.targets[t["id"]]["autoOrder"]=False
+    c.targets[t["id"]]["allowDelayedAvailability"]=False
+    mod.atomic_write_json(c.targets_path,c.targets)
+    c.poll_target(t["id"])
+    assert c.targets[t["id"]]["lastState"]=="available"
+    assert c.targets[t["id"]]["eligibleDatacenter"]==""
+    assert c.targets[t["id"]]["dcDecision"]=="delayed_only_blocked"

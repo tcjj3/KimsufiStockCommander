@@ -640,6 +640,7 @@ function openBaremetalTarget(rowId){
   if(t.dedicatedOs)$('#baremetalTargetOs').value=t.dedicatedOs;
   $('#baremetalTargetQty').value=t.desiredQty||1; $('#baremetalTargetPriority').value=t.orderPriority??50;
   $('#baremetalTargetWatch').checked=t.watch!==false; $('#baremetalTargetAuto').checked=!!t.autoOrder;
+  $('#baremetalTargetDelayed').checked=!!t.allowDelayedAvailability;
   $('#baremetalTargetDialog').showModal();
 }
 function openVpsTarget(planCode){
@@ -1160,6 +1161,7 @@ $('#saveBaremetalTarget').addEventListener('click',async()=>{try{
   const id=$('#baremetalTargetId').value,row=(state.data?.productCatalogs?.baremetalServers||[]).find(x=>x.id===id);
   const payload={productFamily:'baremetalServers',catalogId:id,name:row?.name||row?.planCode||id,dedicatedOs:$('#baremetalTargetOs').value,
     watch:$('#baremetalTargetWatch').checked,autoOrder:$('#baremetalTargetAuto').checked,
+    allowDelayedAvailability:$('#baremetalTargetDelayed').checked,
     desiredQty:n($('#baremetalTargetQty').value,1),orderPriority:n($('#baremetalTargetPriority').value,50)};
   const result=await api('/api/target','POST',payload,180000);
   if(result?.target)state.data.targets[result.target.id]=result.target;

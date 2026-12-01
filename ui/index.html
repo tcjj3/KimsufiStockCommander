@@ -490,8 +490,9 @@
         <label>优先级<input id="baremetalTargetPriority" type="number" min="0" max="100" value="50"></label>
         <label class="checkbox-line"><input id="baremetalTargetWatch" type="checkbox" checked> 监控库存</label>
         <label class="checkbox-line"><input id="baremetalTargetAuto" type="checkbox"> 自动下单</label>
+        <label class="checkbox-line"><input id="baremetalTargetDelayed" type="checkbox"> 允许延迟交付库存（24H / 72H / 更久）</label>
       </div>
-      <p class="hint">按 availability 的精确 memory/storage 配置监控。自动下单会解析对应 cart option，并补齐其它唯一可判定的 mandatory family；若 mandatory option 存在等价歧义则 fail-closed。</p>
+      <p class="hint">按 availability 的精确 memory/storage 配置监控。默认只有 ≤1H 真正现货可触发自动下单；“允许延迟交付”打开后才会把 24H/72H/更长期可订库存纳入。自动下单会解析对应 cart option，并补齐其它唯一可判定的 mandatory family；若 mandatory option 存在等价歧义则 fail-closed。</p>
       <div class="dialog-actions"><button id="saveBaremetalTarget" type="button" class="primary" data-admin-action="保存 Bare Metal 抢购目标">保存 Bare Metal 目标</button></div>
     </form>
   </dialog>
