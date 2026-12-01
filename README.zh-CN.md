@@ -31,6 +31,7 @@ Kimsufi Stock Commander 是一个面向 Windows 的 OVH 服务器库存监控与
 - 可选启用 **Public Cloud Compute / GPU** 产品视图，按项目读取 flavor 与 region/AZ `stockStatus`；
 - Public Cloud 同时显示 region activation 和项目 quota，区分真实无货、区域未激活与 quota 不足；
 - v0.24 的 Public Cloud 仍为**只读库存层**，不会自动创建实例；
+- 内置 **Public Cloud 项目兼容性自检**，把 availability / flavor / image 三表交叉校验，只把 stock 可用、quota/region 条件满足、flavor ID 存在且区域内有可用 image 的行列为未来可行动候选；
 - 运行时探测上游 `kimsufi-notifier` 版本与关键命令能力，官方 v1.3.0+ 作为多系列可信基线；
 - 内置 OVH Eco 真实兼容性自检，可在本机实际 CLI/Endpoint/Country 上抽样检查目录、库存、required configuration、public pricing/options 与 orderability，且不会执行账号 assign/checkout/payment；
 - 按精确 RAM/storage 配置监控库存；

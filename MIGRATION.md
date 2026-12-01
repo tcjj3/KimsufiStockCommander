@@ -528,3 +528,27 @@ v0.24 只使用 signed GET：
 v0.24 只完成 Public Cloud Compute/GPU **发现与库存观察层**。Web 产品视图会展示 CPU/RAM/disk/GPU 与 region/AZ，但操作列保持“只读库存”。
 
 Cloud instance AutoCreate 将在真实项目的 read-only 数据结构、image/network/SSH key 和 quota 行为通过实机验收后再单独开放。
+
+
+### Public Cloud 项目兼容性自检
+
+v0.24 的运行参数区域提供 **“Public Cloud 项目兼容性自检”**。
+
+该自检读取：
+
+```text
+/v2/publicCloud/project/{projectId}/reference/productAvailability?type=INSTANCE
+/v2/publicCloud/project/{projectId}/reference/instance/flavor
+/v2/publicCloud/project/{projectId}/reference/instance/image
+```
+
+并交叉验证：
+
+- stock / region activation / quota；
+- availability row 是否能映射到真实 flavor ID；
+- 对应 region 是否存在可用 image；
+- GPU flavor 的实际 region / AZ stock。
+
+报告中的 `actionableCandidateRows` 只是“具备未来进入创建预检的基础条件”，**不是创建动作**。v0.24 自检仍然只有 signed GET；不会调用 `/compute/instance` POST，不会修改实例，也不会改变 AutoOrder 状态。
+
+CI 对这条安全边界做了行为检查：测试 mock 会拒绝任何不是 GET 的 OVH 调用。

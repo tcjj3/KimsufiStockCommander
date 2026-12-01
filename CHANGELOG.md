@@ -15,7 +15,9 @@ Highlights:
 - prioritize GPU rows in the normalized catalog for easier scarce-capacity inspection;
 - support `cloudProjectService` in settings with `OVH_CLOUD_PROJECT_SERVICE` as an environment fallback;
 - keep Public Cloud strictly read-only in this version: signed GET only, no instance create POST and no Cloud AutoOrder/AutoCreate;
-- regression-test the adapter against mocked v2 availability/flavor payloads without contacting a real project.
+- add a Public Cloud project compatibility audit that cross-checks availability, flavor and image references before any future AutoCreate work;
+- report actionable candidate rows and GPU-specific availability while preserving quota/region/stock distinctions;
+- regression-test the adapter and audit against mocked v2 reference payloads; the audit test rejects any non-GET OVH call.
 
 ## v0.23.0-dev
 

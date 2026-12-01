@@ -21,7 +21,8 @@ v0.24 的边界是故意明确的：
 - 读取需要现有 `OVH_APP_KEY / OVH_APP_SECRET / OVH_CONSUMER_KEY`，但本版本只发起 signed GET；
 - `AVAILABLE` 不等于“你的项目一定能创建”：`quotaStatus=INSUFFICIENT` 会显示为 `quota_blocked`，未激活 region 会显示为 `region_inactive`；
 - GPU flavor 会在产品视图中优先排序并显示 GPU 数量；
-- **本版本不会 POST 创建 Cloud instance，也没有 Cloud AutoOrder/AutoCreate。** 在真实项目完成只读验收之前，不开放自动创建实例。
+- **本版本不会 POST 创建 Cloud instance，也没有 Cloud AutoOrder/AutoCreate。** 在真实项目完成只读验收之前，不开放自动创建实例；
+- Web UI 新增 **“Public Cloud 项目兼容性自检”**：只执行 signed GET，交叉读取 availability / flavor / image，输出真正可进入未来创建链的 candidate 行；GPU 行单独汇总。
 
 ## v0.23.0-dev：OVH 多产品服务器适配层
 
