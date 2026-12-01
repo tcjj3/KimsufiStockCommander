@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.23.0-dev
+
+OVH multi-product server adapter development line.
+
+Highlights:
+
+- introduce product-family adapters for `eco`, `vps`, and `baremetalServers`;
+- preserve the existing Eco cache-key and target behavior for backward compatibility;
+- add an OVH VPS catalog/read layer using the `vps` cart product and VPS Plan×Datacenter availability rules;
+- add VPS Watch/AutoOrder targets with OS selection, global datacenter strategy, pricing, budget, persistent REVIEW/active markers, receipts and desired-quantity enforcement;
+- add standard Bare Metal discovery from `baremetalServers` plus exact `/dedicated/server/datacenter/availabilities` configurations;
+- cover standard dedicated ranges such as Advance, Storage, Game, Scale and High Grade through the common Bare Metal adapter;
+- resolve exact Bare Metal memory/storage cart options and uniquely decidable mandatory option families; fail closed on ambiguity;
+- add Bare Metal Watch/AutoOrder through the same generic OVH cart workflow and existing budget/REVIEW safety core;
+- align VPS/Bare Metal order transactions with OVH's generic provider flow: create cart, assign, add/configure/options, checkout, then pay;
+- add authenticated OVH API signing using environment-only credentials and OVH server time;
+- dynamically surface datacenters discovered from Eco, VPS and Bare Metal product data;
+- treat delayed dedicated availability separately from immediate stock: ≤1H is eligible by default, while 24H/72H/longer requires an explicit opt-in;
+- keep auxiliary product failures isolated so VPS/Bare Metal discovery cannot stop existing Eco monitoring;
+- regression-test every live transaction path with mocks only; CI never submits a real OVH order.
+
 ## v0.22.0-dev
 
 OVH Eco multi-category development line.

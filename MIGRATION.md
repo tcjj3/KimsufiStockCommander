@@ -401,3 +401,65 @@ v0.22 Web UI 的“运行参数”区域新增 **OVH Eco 真实兼容性自检**
 安全边界是显式的：自检**不会读取 OVH 凭证，不会 assign cart，不会 checkout，不会支付，也不会改变 AutoOrder 状态**。
 
 为了读取 Eco pricing/options/requiredConfiguration，自检会创建匿名公共 cart；这些 cart 不会绑定账号并会自动过期。自检还会预热 Commander 的 public pricing / catalog option 缓存。
+
+
+## v0.22.0-dev -> v0.23.0-dev
+
+无需删除或重建现有 `data/`。
+
+### 默认行为保持 Eco-only
+
+v0.23 新增：
+
+```json
+"productFamilies": ["eco"]
+```
+
+旧安装没有该字段时会自动得到 `["eco"]`。因此升级后不会因为新代码存在而自动开始扫描 VPS 或标准 Bare Metal，也不会产生新的非 Eco 目标。
+
+Web UI 中可以显式开启：
+
+- `vps`
+- `baremetalServers`
+
+产品族变化会触发目录刷新。
+
+### VPS
+
+VPS adapter 使用 OVH 的 `vps` cart product，并通过 VPS order-rule availability 获取 Plan×Datacenter 可用性。VPS target 需要选择操作系统，真实 AutoOrder 继续使用：
+
+- 全局 datacenter strategy；
+- global order mutex / file guard；
+- persistent active-order marker；
+- receipt 与 desiredQty；
+- REVIEW；
+- price profile 与有限预算；
+- 默认支付方式。
+
+### Standard Bare Metal
+
+标准独服使用 `baremetalServers` cart product，并用 `/dedicated/server/datacenter/availabilities` 的 exact configuration 追踪 memory/storage/FQN。
+
+当前统一覆盖由该产品目录暴露的标准系列，例如 Advance / Storage / Game / Scale / High Grade。自动下单会解析精确 memory/storage cart option，并补齐其它 mandatory family；无法唯一判定时 fail-closed。
+
+availability 的交付梯度不会被当作同一种“现货”：
+
+- `1H` / `1H-high` / `1H-low`：默认可进入自动下单；
+- `24H` / `72H` / 更长期：仍显示为可订，但默认不会触发抢购；
+- 只有目标显式启用 `allowDelayedAvailability` 后，延迟交付库存才进入 eligible datacenter。
+
+### 真实订单与测试边界
+
+VPS / Bare Metal 真实订单使用 OVH generic cart workflow，并要求与既有 Eco AutoOrder 相同的三个环境变量：
+
+- `OVH_APP_KEY`
+- `OVH_APP_SECRET`
+- `OVH_CONSUMER_KEY`
+
+密钥仍只从 Commander 进程环境读取，不写入浏览器、settings 或仓库。
+
+CI 对 VPS/Bare Metal 的 assign / add plan / configurations / options / checkout / pay 链全部使用 mock；**CI 不会创建真实付费订单**。因此第一次在真实 OVH 环境武装 VPS/Bare Metal AutoOrder 前，应先完成目录、availability、pricing、OS/region/mandatory-option 的只读实机验收。
+
+### 缓存兼容
+
+Eco 的历史 price cache key 保持原格式。VPS / Bare Metal 新缓存才加入 product-family namespace，避免不同产品族相同 PlanCode 串价。

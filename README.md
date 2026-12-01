@@ -1,9 +1,27 @@
-# Kimsufi Stock Commander v0.22.0-dev
+# Kimsufi Stock Commander v0.23.0-dev
 
 这是基于原来的 `watch-kimsufi-autoorder-P1Y.ps1` 持续演化的本地可视化控制台。
 
 > 稳定 Release：**v0.21.11**  
-> 当前 main 开发线：**v0.22.0-dev**
+> 当前 main 开发线：**v0.23.0-dev**
+
+## v0.23.0-dev：OVH 多产品服务器适配层
+
+Commander 已不再把所有服务器都假设为 Eco。内部新增 product-family adapter，当前三条产品线为：
+
+- **Eco**：Kimsufi / So you Start / Rise，继续使用既有成熟监控与 `kimsufi-notifier` 下单链；
+- **VPS**：读取 OVH `vps` cart catalog 与 Plan×Datacenter availability，支持 OS 选择、Watch、全局机房策略、预算/REVIEW 和 generic cart AutoOrder；
+- **Standard Bare Metal**：读取 `baremetalServers` catalog 与 dedicated exact-config availability，覆盖 Advance / Storage / Game / Scale / High Grade 等标准独服系列，并支持精确 memory/storage target、mandatory option 解析、Watch 和 AutoOrder。
+
+v0.23 的安全边界：
+
+- 旧配置升级后默认仍只有 `productFamilies=["eco"]`，不会自动开始扫描 VPS/Bare Metal；
+- Eco 原价格缓存键保持不变，新产品族才加入 namespace；
+- VPS/Bare Metal 真实订单都复用全局 order lock、persistent active marker、receipt、REVIEW、desiredQty 与有限预算保护；
+- VPS/Bare Metal generic cart 流程与 OVH 官方 Terraform Provider 对齐：create cart → assign → add/config/options → checkout → pay；
+- 标准 Bare Metal 默认只有 **≤1H** 的真正现货可触发 AutoOrder；24H/72H/更长期可订库存必须显式打开“允许延迟交付”；
+- mandatory option 无法唯一判定或存在等价歧义时 fail-closed，不替用户猜；
+- 本仓库 CI 的真实交易链只用 mock 验证，不会触碰 OVH 账户；首次 live 前应先做只读目录/兼容性验收。
 
 ## v0.22.0-dev：OVH Eco 多产品系列
 
