@@ -615,6 +615,7 @@ function renderProductCatalogs(){
       <td><strong>${esc(r.name||r.planCode)}</strong><div class="mono muted">${esc(r.range?`${r.range} · ${r.planCode}`:r.planCode)}</div></td>
       <td>${config}</td><td>${price}</td><td>${esc(dcs)}</td>
       <td><span class="orderability ${['available','in_stock'].includes(r.status)?'yes':(r.status==='orderable'?'ghost':'unknown')}">${esc(r.status||'unknown')}</span>${err?`<div class="ghost-note">${esc(err)}</div>`:''}</td>
+      <td>${family==='vps'?`<button class="vps-target-btn" data-plan="${esc(r.planCode)}">监控 / 抢购</button>`:'<span class="muted">读层</span>'}</td>
     </tr>`;
   }).join(''):'<tr><td colspan="6" class="muted">暂无附加产品目录。请在运行参数启用 VPS / 标准 Bare Metal。</td></tr>';
   const errors=rt.productCatalogErrors||{};
@@ -622,6 +623,19 @@ function renderProductCatalogs(){
   if(Object.keys(errors).length)notes.push('目录错误：'+Object.entries(errors).map(([k,v])=>`${productFamilyLabels[k]||k}: ${v}`).join(' | '));
   if(rows.length>shown.length)notes.push(`UI 仅显示前 ${shown.length}/${rows.length} 行；后端缓存保留全部结果。`);
   $('#productCatalogNote').textContent=notes.join(' ');
+  document.querySelectorAll('.vps-target-btn').forEach(b=>b.addEventListener('click',()=>openVpsTarget(b.dataset.plan)));
+}
+
+function openVpsTarget(planCode){
+  const row=(state.data?.productCatalogs?.vps||[]).find(x=>x.planCode===planCode); if(!row)return;
+  const id='vps|'+planCode, t=state.data?.targets?.[id]||{};
+  $('#vpsTargetPlan').value=planCode; $('#vpsTargetPlanLabel').value=`${row.name||planCode} · ${planCode}`;
+  const os=[...(row.osChoices||[])]; if(t.vpsOs&&!os.includes(t.vpsOs))os.unshift(t.vpsOs);
+  $('#vpsTargetOs').innerHTML=os.length?os.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join(''):'<option value="">OS 目录尚未解析</option>';
+  if(t.vpsOs)$('#vpsTargetOs').value=t.vpsOs;
+  $('#vpsTargetQty').value=t.desiredQty||1; $('#vpsTargetPriority').value=t.orderPriority??50;
+  $('#vpsTargetWatch').checked=t.watch!==false; $('#vpsTargetAuto').checked=!!t.autoOrder;
+  $('#vpsTargetDialog').showModal();
 }
 
 function renderStatus(){
@@ -1126,6 +1140,15 @@ async function refreshState(rebuild=true,forceSettings=false){
   try{return await task}finally{if(state.ui.stateRefresh===task)state.ui.stateRefresh=null}
 }
 
+$('#saveVpsTarget').addEventListener('click',async()=>{try{
+  const plan=$('#vpsTargetPlan').value, row=(state.data?.productCatalogs?.vps||[]).find(x=>x.planCode===plan);
+  const payload={productFamily:'vps',planCode:plan,name:row?.name||plan,vpsOs:$('#vpsTargetOs').value,
+    watch:$('#vpsTargetWatch').checked,autoOrder:$('#vpsTargetAuto').checked,
+    desiredQty:n($('#vpsTargetQty').value,1),orderPriority:n($('#vpsTargetPriority').value,50)};
+  const result=await api('/api/target','POST',payload,180000);
+  if(result?.target)state.data.targets[result.target.id]=result.target;
+  $('#vpsTargetDialog').close();await refreshState(false);renderProductCatalogs();toast('VPS 目标已保存');
+}catch(e){toast(e.message)}});
 $('#refreshProductCatalogs').addEventListener('click',async()=>{try{await api('/api/catalog/refresh','POST',{});toast('已请求刷新全部产品目录');setTimeout(()=>refreshState(true),1200)}catch(e){toast(e.message)}});
 $('#search').addEventListener('input',renderTable); $('#categoryFilter').addEventListener('change',renderTable); $('#stockFilter').addEventListener('change',renderTable); $('#orderabilityFilter').addEventListener('change',renderTable);
 $('#priceMin').addEventListener('input',renderTable); $('#priceMax').addEventListener('input',renderTable); $('#diskMode').addEventListener('change',renderTable);

@@ -132,8 +132,14 @@ def normalize_vps_datacenter_rules(raw: Any) -> dict[str, Any]:
         windows_obj = item.get("windows") if isinstance(item.get("windows"), dict) else {}
         linux = str(item.get("linuxStatus") or linux_obj.get("status") or item.get("status") or "").strip()
         windows = str(item.get("windowsStatus") or windows_obj.get("status") or item.get("status") or "").strip()
-        is_available = linux.lower() == "available" or windows.lower() == "available" or str(item.get("status","")).lower() == "available"
-        row = {"code": code.lower(), "linuxStatus": linux, "windowsStatus": windows, "available": is_available}
+        global_status = str(item.get("status") or "").strip().lower()
+        unavailable_tokens = {"unavailable", "out-of-stock", "out_of_stock", "soldout", "sold-out"}
+        is_available = (
+            linux.lower() == "available"
+            or windows.lower() == "available"
+            or (bool(global_status) and global_status not in unavailable_tokens)
+        )
+        row = {"code": code.lower(), "rawCode": code, "linuxStatus": linux, "windowsStatus": windows, "status": global_status, "available": is_available}
         out.append(row)
         if is_available and row["code"] not in available:
             available.append(row["code"])
@@ -557,6 +563,8 @@ class Commander:
         self.cli_semaphore = threading.Semaphore(4)
         self.cli_capability_lock = threading.Lock()
         self.cli_capabilities: dict[str, Any] | None = None
+        self._ovh_time_delta_seconds: float | None = None
+        self._ovh_time_delta_checked_at = 0.0
         self.stop_event = threading.Event()
         self.catalog_refresh_event = threading.Event()
         self.force_poll_event = threading.Event()
@@ -717,6 +725,7 @@ class Commander:
 
     def _reconcile_persistent_safety_state(self) -> None:
         for tid, target in self.targets.items():
+            target.setdefault("productFamily", "eco")
             target.setdefault("category", "kimsufi")
             target.setdefault("orderPriority", 50)
             target.setdefault("budgetReserveOverride", 0.0)
@@ -2522,7 +2531,132 @@ class Commander:
 
     # ---------- targets ----------
 
+
+    def _vps_target_key(self, plan_code: str) -> str:
+        return f"vps|{str(plan_code or '').strip()}"
+
+    def _find_vps_catalog_row(self, plan_code: str) -> dict[str, Any] | None:
+        return next(
+            (dict(x) for x in self.product_catalogs.get("vps", []) if str(x.get("planCode", "")) == str(plan_code)),
+            None,
+        )
+
+    def preflight_vps_target(self, plan_code: str, os_name: str) -> dict[str, Any]:
+        plan = str(plan_code or "").strip()
+        os_value = str(os_name or "").strip()
+        if not plan:
+            return {"safe": False, "reason": "plan_missing"}
+        if not os_value:
+            return {"safe": False, "reason": "vps_os_missing"}
+        row = self._find_vps_catalog_row(plan)
+        if row is None:
+            return {"safe": False, "reason": "vps_plan_not_in_catalog"}
+        known_os = [str(x) for x in row.get("osChoices", []) or []]
+        if known_os and os_value not in known_os:
+            return {"safe": False, "reason": "vps_os_not_in_catalog", "knownOs": known_os}
+        try:
+            rules = self._vps_datacenter_rules(plan, os_value)
+        except Exception as e:
+            return {"safe": False, "reason": f"vps_availability_probe_failed:{e}"}
+        available = list(rules.get("availableDatacenters", []) or [])
+        if not available:
+            return {
+                "safe": True, "reason": "currently_sold_out",
+                "availableDatacenters": [], "rules": list(rules.get("datacenters", []) or []),
+            }
+        try:
+            estimate = self.estimate_product_checkout(
+                "vps", plan,
+                str(self.settings.get("orderDefaults", {}).get("priceDuration", "P1M")),
+                str(self.settings.get("orderDefaults", {}).get("priceMode", "default")),
+                force=True,
+            )
+        except Exception as e:
+            return {"safe": False, "reason": f"vps_pricing_probe_failed:{e}", "availableDatacenters": available}
+        if not estimate.get("complete"):
+            return {
+                "safe": False, "reason": f"vps_checkout_estimate_incomplete:{estimate.get('reason','unknown')}",
+                "availableDatacenters": available, "estimate": estimate,
+            }
+        return {
+            "safe": True, "reason": "ok", "availableDatacenters": available,
+            "rules": list(rules.get("datacenters", []) or []), "estimate": estimate,
+        }
+
+    def upsert_vps_target(self, payload: dict[str, Any]) -> dict[str, Any]:
+        plan = str(payload.get("planCode", "")).strip()
+        os_name = str(payload.get("vpsOs", "")).strip()
+        if not plan:
+            raise ValueError("planCode is required")
+        tid = self._vps_target_key(plan)
+        preflight: dict[str, Any] | None = None
+        if bool(payload.get("autoOrder")):
+            preflight = self.preflight_vps_target(plan, os_name)
+            if not bool(preflight.get("safe")):
+                raise ValueError("VPS 无人值守预检失败，不能启用自动下单：" + str(preflight.get("reason", "unknown")))
+
+        row = self._find_vps_catalog_row(plan) or {}
+        with self.state_lock:
+            t = self.targets.get(tid, {
+                "id": tid,
+                "productFamily": "vps",
+                "planCode": plan,
+                "category": "vps",
+                "name": str(payload.get("name") or row.get("name") or plan),
+                "vpsOs": os_name,
+                "price": float(payload.get("price") or row.get("monthlyPrice") or 0),
+                "watch": False,
+                "autoOrder": False,
+                "desiredQty": 1,
+                "completedQty": 0,
+                "orderPriority": 50,
+                "budgetReserveOverride": 0.0,
+                "review": False,
+                "reviewReason": "",
+                "lastState": "unknown",
+                "lastDatacenters": [],
+                "eligibleDatacenter": "",
+                "lastCheckAt": None,
+                "inheritPrice": True,
+                "priceDuration": self.settings["orderDefaults"]["priceDuration"],
+                "priceMode": self.settings["orderDefaults"]["priceMode"],
+                "autoPay": bool(self.settings["orderDefaults"]["autoPay"]),
+            })
+            t["productFamily"] = "vps"
+            t["category"] = "vps"
+            t["planCode"] = plan
+            if os_name:
+                t["vpsOs"] = os_name
+            for k in [
+                "name", "watch", "autoOrder", "desiredQty", "orderPriority",
+                "budgetReserveOverride", "inheritPrice", "priceDuration", "priceMode", "autoPay",
+            ]:
+                if k in payload:
+                    t[k] = payload[k]
+            t["desiredQty"] = max(1, min(50, int(t.get("desiredQty", 1))))
+            t["orderPriority"] = max(0, min(100, int(t.get("orderPriority", 50))))
+            t["budgetReserveOverride"] = max(0.0, float(t.get("budgetReserveOverride", 0) or 0))
+            t["completedQty"] = max(int(t.get("completedQty", 0) or 0), len(self._receipt_glob(tid)))
+            if preflight is not None:
+                t["vpsPreflightStatus"] = "safe"
+                t["vpsPreflightReason"] = str(preflight.get("reason", ""))
+                t["vpsPreflightAt"] = now_iso()
+            if int(t.get("completedQty", 0)) >= int(t.get("desiredQty", 1)):
+                t["autoOrder"] = False
+                t["lastOrderResult"] = "quota_reached"
+            if t.get("autoOrder"):
+                t["watch"] = True
+            if not t.get("watch"):
+                t["autoOrder"] = False
+            self.targets[tid] = t
+            atomic_write_json(self.targets_path, self.targets)
+        self.force_poll_event.set()
+        self.invalidate_snapshot()
+        return dict(self.targets[tid])
+
     def upsert_target(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if str(payload.get("productFamily") or "eco") == "vps":
+            return self.upsert_vps_target(payload)
         plan = str(payload.get("planCode", "")).strip()
         memory = str(payload.get("memory", "")).strip()
         storage = str(payload.get("storage", "")).strip()
@@ -2857,6 +2991,78 @@ class Commander:
         except Exception as e:
             raise RuntimeError(f"OVH public API returned invalid JSON for {path}: {raw[:400]!r}") from e
 
+
+    def _ovh_auth_timestamp(self) -> int:
+        now_mono = time.monotonic()
+        if self._ovh_time_delta_seconds is None or now_mono - self._ovh_time_delta_checked_at > 300:
+            remote = int(self._ovh_public_json("GET", "/auth/time", timeout=15))
+            self._ovh_time_delta_seconds = float(remote) - time.time()
+            self._ovh_time_delta_checked_at = now_mono
+        return int(time.time() + float(self._ovh_time_delta_seconds or 0.0))
+
+    def _ovh_signed_json(
+        self, method: str, path: str, *, query: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None, timeout: int = 45
+    ) -> Any:
+        app_key = str(os.environ.get("OVH_APP_KEY", "") or "")
+        app_secret = str(os.environ.get("OVH_APP_SECRET", "") or "")
+        consumer_key = str(os.environ.get("OVH_CONSUMER_KEY", "") or "")
+        if not app_key or not app_secret or not consumer_key:
+            raise RuntimeError("OVH credentials are incomplete")
+
+        url = self._ovh_public_url(path)
+        if query:
+            url += "?" + urlencode({k: v for k, v in query.items() if v is not None})
+        method_u = method.upper()
+        body_text = "" if body is None else json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+        data = None if body is None else body_text.encode("utf-8")
+        timestamp = self._ovh_auth_timestamp()
+        signature_input = f"{app_secret}+{consumer_key}+{method_u}+{url}+{body_text}+{timestamp}"
+        signature = "$1$" + hashlib.sha1(signature_input.encode("utf-8")).hexdigest()
+
+        req = Request(url, data=data, method=method_u)
+        req.add_header("Accept", "application/json")
+        req.add_header("User-Agent", f"KimsufiStockCommander/{APP_VERSION}")
+        req.add_header("X-Ovh-Application", app_key)
+        req.add_header("X-Ovh-Consumer", consumer_key)
+        req.add_header("X-Ovh-Timestamp", str(timestamp))
+        req.add_header("X-Ovh-Signature", signature)
+        if data is not None:
+            req.add_header("Content-Type", "application/json;charset=utf-8")
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+        except Exception as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace")[:1600]  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            raise RuntimeError(
+                f"OVH authenticated API {method_u} {path} failed: {e}{(' | '+detail) if detail else ''}"
+            ) from e
+        if not raw:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception as e:
+            raise RuntimeError(f"OVH authenticated API returned invalid JSON for {path}: {raw[:400]!r}") from e
+
+    def _vps_datacenter_rules(self, plan_code: str, os_name: str = "") -> dict[str, Any]:
+        query = {
+            "ovhSubsidiary": str(self.settings.get("country", "IE")),
+            "planCode": str(plan_code),
+        }
+        if os_name:
+            query["os"] = str(os_name)
+        errors: list[str] = []
+        for path in ("/v1/vps/order/rule/datacenter", "/vps/order/rule/datacenter"):
+            try:
+                return normalize_vps_datacenter_rules(self._ovh_public_json("GET", path, query=query))
+            except Exception as e:
+                errors.append(f"{path}: {e}")
+        raise RuntimeError(" ; ".join(errors))
+
     def _create_public_pricing_cart(self) -> str:
         expire = datetime.now(timezone.utc).timestamp() + 86400
         expire_iso = datetime.fromtimestamp(expire, tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -3053,6 +3259,60 @@ class Commander:
 
     def public_pricing(self, plan_code: str, *, force: bool = False) -> dict[str, Any]:
         return self.public_product_pricing("eco", plan_code, force=force)
+
+
+    def list_product_prices(self, product: str, plan_code: str, *, force: bool = True) -> list[dict[str, Any]]:
+        data = self.public_product_pricing(product, plan_code, force=force)
+        rows = data.get("prices") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or not rows:
+            raise ValueError(f"{product} public pricing returned no usable rows")
+        return rows
+
+    def estimate_product_checkout(
+        self, product: str, plan_code: str, duration: str, mode: str, *, force: bool = True
+    ) -> dict[str, Any]:
+        data = self.public_product_pricing(product, plan_code, force=force)
+        prices = list(data.get("prices", []) or [])
+        base = next((x for x in prices if x.get("duration") == duration and x.get("mode") == mode), None)
+        if base is None:
+            return {"complete": False, "reason": "base_price_missing", "amount": None, "currency": "", "options": []}
+        base_amount = float(base.get("amount") or 0)
+        currency = str(base.get("currency") or "").upper()
+        mandatory = [x for x in (data.get("options", []) or []) if x.get("mandatory")]
+        by_family: dict[str, list[dict[str, Any]]] = {}
+        for opt in mandatory:
+            by_family.setdefault(str(opt.get("family") or "other"), []).append(opt)
+        selected: list[dict[str, Any]] = []
+        option_amount = 0.0
+        for family, options in by_family.items():
+            candidates: list[tuple[float, dict[str, Any], dict[str, Any]]] = []
+            for opt in options:
+                pr = option_price_for_config(opt, duration, mode)
+                if pr is not None and str(pr.get("currency") or "").upper() == currency:
+                    candidates.append((float(pr.get("amount") or 0), opt, pr))
+            if not candidates:
+                return {
+                    "complete": False, "reason": f"mandatory_option_price_missing:{family}",
+                    "amount": None, "currency": currency, "options": selected,
+                }
+            candidates.sort(key=lambda x: (x[0], str(x[1].get("planCode", ""))))
+            if len(candidates) > 1 and abs(candidates[0][0] - candidates[1][0]) < 1e-9:
+                return {
+                    "complete": False, "reason": f"mandatory_option_ambiguous:{family}",
+                    "amount": None, "currency": currency, "options": selected,
+                }
+            amount, opt, pr = candidates[0]
+            option_amount += amount
+            selected.append({
+                "family": family, "planCode": str(opt.get("planCode") or ""),
+                "name": str(opt.get("name") or ""), "amount": amount,
+                "currency": currency, "duration": duration, "mode": mode,
+            })
+        return {
+            "complete": True, "reason": "ok", "amount": round(base_amount + option_amount, 8),
+            "currency": currency, "baseAmount": base_amount, "optionAmount": option_amount,
+            "options": selected,
+        }
 
     def list_prices(self, plan_code: str, *, force: bool = True) -> list[dict[str, Any]]:
         plan_code = str(plan_code).strip()
@@ -3497,11 +3757,7 @@ class Commander:
                     raise ValueError("VPS plan without planCode")
                 rule_error = ""
                 try:
-                    rules_raw = self._ovh_public_json(
-                        "GET", "/v1/vps/order/rule/datacenter",
-                        query={"ovhSubsidiary": str(self.settings.get("country", "IE")), "planCode": code},
-                    )
-                    rules = normalize_vps_datacenter_rules(rules_raw)
+                    rules = self._vps_datacenter_rules(code)
                 except Exception as e:
                     rules = {"datacenters": [], "availableDatacenters": []}
                     rule_error = str(e)
@@ -4152,10 +4408,206 @@ class Commander:
             return "", "preferred_unavailable"
         return "", "no_strategy_match"
 
+
+    def _poll_vps_target(self, target_id: str, target: dict[str, Any]) -> None:
+        plan = str(target.get("planCode", ""))
+        os_name = str(target.get("vpsOs", ""))
+        try:
+            rules = self._vps_datacenter_rules(plan, os_name)
+            rows = list(rules.get("datacenters", []) or [])
+            available_dcs = list(rules.get("availableDatacenters", []) or [])
+        except Exception as e:
+            error_text = str(e)
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["lastState"] = "error"
+                    tt["lastCheckAt"] = now_iso()
+                    tt["lastError"] = error_text
+                    atomic_write_json(self.targets_path, self.targets)
+            self.log_event("POLL_ERROR", target_id, note=error_text[:600])
+            return
+
+        state = "available" if available_dcs else "unavailable"
+        chosen_dc, reason = self.choose_datacenter(available_dcs)
+        with self.state_lock:
+            tt = self.targets.get(target_id)
+            if not tt:
+                return
+            old_state = tt.get("lastState")
+            old_dcs = list(tt.get("lastDatacenters", []))
+            tt["lastState"] = state
+            tt["lastDatacenters"] = available_dcs
+            tt["vpsDatacenterRules"] = rows
+            tt["eligibleDatacenter"] = chosen_dc
+            tt["dcDecision"] = reason
+            tt["lastCheckAt"] = now_iso()
+            tt["lastError"] = ""
+            atomic_write_json(self.targets_path, self.targets)
+        if old_state != state:
+            self.log_event("AVAILABLE" if state == "available" else "SOLD_OUT", target_id, ",".join(available_dcs))
+        elif old_dcs != available_dcs:
+            self.log_event("DC_CHANGE", target_id, ",".join(available_dcs), note=f"from={','.join(old_dcs)}")
+        if state == "available" and chosen_dc:
+            self._maybe_order_vps(target_id, chosen_dc)
+
+    def _vps_raw_datacenter_value(self, target: dict[str, Any], chosen: str) -> str:
+        want = str(chosen or "").lower()
+        for row in target.get("vpsDatacenterRules", []) or []:
+            if str(row.get("code", "")).lower() == want:
+                return str(row.get("rawCode") or row.get("code") or chosen)
+        return str(chosen)
+
+    def _preflight_vps_price_config(self, target_id: str) -> tuple[bool, str, str]:
+        with self.state_lock:
+            target = dict(self.targets.get(target_id) or {})
+        if not target:
+            return False, "", "target_missing"
+        duration, mode = self.effective_price_config(target)
+        try:
+            prices = self.list_product_prices("vps", str(target.get("planCode", "")), force=True)
+        except Exception as e:
+            return False, "", f"price_preflight_error:{e}"
+        match = next((x for x in prices if x.get("duration") == duration and x.get("mode") == mode), None)
+        with self.state_lock:
+            t = self.targets.get(target_id)
+            if t:
+                t["effectivePriceDuration"] = duration
+                t["effectivePriceMode"] = mode
+                t["priceValidationAt"] = now_iso()
+                if match:
+                    t["priceValidation"] = "ok"
+                    t["resolvedPriceText"] = str(match.get("price", ""))
+                    t["resolvedPriceAmount"] = float(match.get("amount", 0) or 0)
+                    t["resolvedPriceCurrency"] = str(match.get("currency", "") or "").upper()
+                else:
+                    t["priceValidation"] = "blocked"
+                    t["priceValidationMessage"] = f"Unsupported VPS price configuration: {duration}/{mode}"
+                    t["lastOrderResult"] = "price_config_unsupported"
+                atomic_write_json(self.targets_path, self.targets)
+        return (True, duration, mode) if match else (False, "", f"unsupported:{duration}/{mode}")
+
+    def _refresh_vps_checkout_estimate(self, target_id: str, duration: str, mode: str) -> dict[str, Any]:
+        with self.state_lock:
+            target = dict(self.targets.get(target_id) or {})
+        if not target:
+            return {"complete": False, "reason": "target_missing", "amount": None, "currency": ""}
+        estimate = self.estimate_product_checkout("vps", str(target.get("planCode", "")), duration, mode, force=True)
+        with self.state_lock:
+            t = self.targets.get(target_id)
+            if t:
+                t["resolvedOptionPriceAmount"] = None if estimate.get("optionAmount") is None else round(float(estimate.get("optionAmount") or 0), 2)
+                t["resolvedCheckoutEstimateAmount"] = None if estimate.get("amount") is None else round(float(estimate.get("amount") or 0), 2)
+                t["resolvedCheckoutEstimateCurrency"] = str(estimate.get("currency", "") or "")
+                t["resolvedCheckoutEstimateComplete"] = bool(estimate.get("complete"))
+                t["resolvedCheckoutEstimateReason"] = str(estimate.get("reason", ""))
+                t["resolvedOptionPriceBreakdown"] = list(estimate.get("options", []))
+                t["resolvedVpsOptions"] = list(estimate.get("options", []))
+                atomic_write_json(self.targets_path, self.targets)
+        return estimate
+
+    def _maybe_order_vps(self, target_id: str, datacenter: str) -> None:
+        if not self.storage_writable:
+            return
+        with self.state_lock:
+            t = dict(self.targets.get(target_id) or {})
+            armed = bool(self.settings.get("autoOrderArmed"))
+            price_cap = float(self.settings.get("orderDefaults", {}).get("catalogMonthlyPriceCap", 0) or 0)
+        if not armed or not t.get("autoOrder") or t.get("review"):
+            return
+        if not str(t.get("vpsOs", "")).strip():
+            return
+        if int(t.get("completedQty", 0) or 0) >= int(t.get("desiredQty", 1) or 1):
+            return
+        if not self.order_lock.acquire(blocking=False):
+            return
+        guard = None
+        try:
+            try:
+                guard = ExclusiveFileLock(self.data / "order-active.guard", nonblocking=True)
+                guard.__enter__()
+            except OSError:
+                return
+            allowed, t = self._sync_persistent_order_state(target_id)
+            if not allowed:
+                return
+
+            if price_cap > 0:
+                monthly = self.estimate_product_checkout("vps", str(t.get("planCode", "")), "P1M", "default", force=True)
+                if not monthly.get("complete") or monthly.get("amount") is None:
+                    with self.state_lock:
+                        tt = self.targets.get(target_id)
+                        if tt:
+                            tt["lastOrderResult"] = "monthly_price_unknown"
+                            atomic_write_json(self.targets_path, self.targets)
+                    return
+                if float(monthly.get("amount") or 0) > price_cap:
+                    note = f"VPS monthly price {float(monthly.get('amount') or 0):.2f} exceeds cap {price_cap:.2f}"
+                    with self.state_lock:
+                        tt = self.targets.get(target_id)
+                        if tt:
+                            tt["lastOrderResult"] = "monthly_price_cap"
+                            atomic_write_json(self.targets_path, self.targets)
+                    self.notify_event("PRICE_BLOCKED", target_id=target_id, note=note)
+                    return
+
+            ok, missing = self.auth_ready()
+            if not ok:
+                with self.state_lock:
+                    tt = self.targets.get(target_id)
+                    if tt:
+                        tt["lastOrderResult"] = "credentials_missing:" + ",".join(missing)
+                        atomic_write_json(self.targets_path, self.targets)
+                return
+
+            price_ok, duration, mode = self._preflight_vps_price_config(target_id)
+            if not price_ok:
+                return
+            estimate = self._refresh_vps_checkout_estimate(target_id, duration, mode)
+            if not estimate.get("complete"):
+                return
+            budget_ok, budget_info = self.preflight_budget(target_id)
+            if not budget_ok:
+                return
+            with self.state_lock:
+                current = dict(self.targets.get(target_id) or {})
+                policy = dict(self.settings.get("budgetPolicy", {}) or {})
+                auto_pay = bool(current.get("autoPay", self.settings.get("orderDefaults", {}).get("autoPay", True)))
+            if not auto_pay:
+                note = "VPS unattended ordering currently requires AutoPay so checkout and payment are one fail-closed transaction chain"
+                with self.state_lock:
+                    tt = self.targets.get(target_id)
+                    if tt:
+                        tt["lastOrderResult"] = "vps_autopay_required"
+                        atomic_write_json(self.targets_path, self.targets)
+                self.notify_event("PRICE_BLOCKED", target_id=target_id, note=note)
+                return
+            if bool(policy.get("requireFiniteForAutoPay", True)):
+                if not bool(policy.get("enabled")) or float(policy.get("totalLimit", 0) or 0) <= 0:
+                    return
+            self._perform_single_vps_order(target_id, datacenter, duration, mode, budget_info)
+        except Exception:
+            reason = f"Unexpected VPS checkout exception:\n{traceback.format_exc()}"
+            try:
+                self._enter_review(target_id, reason)
+            except Exception:
+                self.log_error(reason)
+            raise
+        finally:
+            if guard is not None:
+                try:
+                    guard.__exit__(None, None, None)
+                except Exception:
+                    self.log_error(f"VPS order guard release {target_id}: {traceback.format_exc()}")
+            self.order_lock.release()
+
     def poll_target(self, target_id: str) -> None:
         with self.state_lock:
             t = dict(self.targets.get(target_id) or {})
         if not t or not t.get("watch"):
+            return
+        if str(t.get("productFamily") or "eco") == "vps":
+            self._poll_vps_target(target_id, t)
             return
         r = self.run_cli(self.check_command(t["planCode"], t.get("memory"), t.get("storage")))
         parsed = parse_check_output(r.output)
@@ -4459,6 +4911,149 @@ class Commander:
                     self.log_error(f"order guard release {target_id}: {traceback.format_exc()}")
             self.order_lock.release()
 
+
+    def _perform_single_vps_order(
+        self, target_id: str, datacenter: str, price_duration: str, price_mode: str,
+        budget_info: dict[str, Any]
+    ) -> None:
+        with self.state_lock:
+            t = dict(self.targets[target_id])
+        active = self._active_order_path(target_id)
+        durable_write_text(
+            active,
+            f"ACTIVE VPS ORDER\nStarted={now_iso()}\nTarget={target_id}\nDatacenter={datacenter}\n"
+            f"Price={price_duration}/{price_mode}\nBudgetReserve={budget_info.get('reservedAmount', 0)} "
+            f"{budget_info.get('currency', '')}\n",
+        )
+        stamp = now_iso()
+        cart_id = ""
+        stage = "cart_create"
+        checkout_confirmed = False
+        order_id = None
+        try:
+            cart_id = self._create_public_pricing_cart()
+            stage = "add_plan"
+            add = self._ovh_public_json(
+                "POST", f"/order/cart/{cart_id}/vps",
+                body={
+                    "duration": price_duration,
+                    "planCode": str(t.get("planCode", "")),
+                    "pricingMode": price_mode,
+                    "quantity": 1,
+                },
+            )
+            item_id = int((add or {}).get("itemId") or 0)
+            if item_id <= 0:
+                raise RuntimeError(f"VPS cart add returned no itemId: {add!r}")
+
+            stage = "configure_item"
+            dc_value = self._vps_raw_datacenter_value(t, datacenter)
+            for label, value in (("vps_datacenter", dc_value), ("vps_os", str(t.get("vpsOs", "")))):
+                self._ovh_public_json(
+                    "POST", f"/order/cart/{cart_id}/item/{item_id}/configuration",
+                    body={"label": label, "value": value},
+                )
+
+            stage = "add_options"
+            for opt in list(t.get("resolvedVpsOptions", []) or []):
+                self._ovh_public_json(
+                    "POST", f"/order/cart/{cart_id}/vps/options",
+                    body={
+                        "duration": price_duration,
+                        "itemId": item_id,
+                        "planCode": str(opt.get("planCode", "")),
+                        "pricingMode": price_mode,
+                        "quantity": 1,
+                    },
+                )
+
+            # From this point the cart becomes account-bound. Any later failure is
+            # treated as transaction-ambiguous and must enter REVIEW.
+            stage = "assign"
+            self._ovh_signed_json("POST", f"/order/cart/{cart_id}/assign", body={})
+            stage = "payment_method"
+            payment_methods = self._ovh_signed_json("GET", "/me/payment/method", query={"default": "true"})
+            ids = payment_methods if isinstance(payment_methods, list) else []
+            if not ids:
+                raise RuntimeError("OVH account has no default payment method")
+
+            stage = "checkout"
+            checkout = self._ovh_signed_json("POST", f"/order/cart/{cart_id}/checkout", body={})
+            order_id = (checkout or {}).get("orderId")
+            if not order_id:
+                raise RuntimeError(f"VPS checkout returned no orderId: {checkout!r}")
+            checkout_confirmed = True
+
+            stage = "payment"
+            self._ovh_signed_json(
+                "POST", f"/me/order/{order_id}/pay",
+                body={"paymentMethod": {"id": ids[0]}},
+            )
+
+            receipt = self.data / "receipts" / (
+                f"{self._target_hash(target_id)}-success-"
+                f"{max(int(t.get('completedQty',0) or 0), len(self._receipt_glob(target_id))) + 1:03d}.txt"
+            )
+            durable_write_text(
+                receipt,
+                f"SUCCESS\nTime={stamp}\nProduct=VPS\nTarget={target_id}\nDatacenter={datacenter}\n"
+                f"OS={t.get('vpsOs','')}\nPriceDuration={price_duration}\nPriceMode={price_mode}\n"
+                f"BasePrice={float(budget_info.get('baseAmount', 0) or 0):.2f}\n"
+                f"Currency={budget_info.get('currency', '')}\n"
+                f"BudgetReserve={float(budget_info.get('reservedAmount', 0) or 0):.2f}\n"
+                f"OrderId={order_id}\n",
+            )
+            self._append_budget_entry(
+                receipt.name, target_id,
+                float(budget_info.get("baseAmount", 0) or 0),
+                float(budget_info.get("reservedAmount", 0) or 0),
+                str(budget_info.get("currency", "")),
+                price_duration, price_mode,
+            )
+            with self.state_lock:
+                tt = self.targets[target_id]
+                completed = max(int(tt.get("completedQty", 0) or 0) + 1, len(self._receipt_glob(target_id)))
+                tt["completedQty"] = completed
+                tt["lastOrderResult"] = "success"
+                tt["lastOrderAt"] = stamp
+                tt["lastOrderId"] = str(order_id)
+                if completed >= max(1, int(tt.get("desiredQty", 1) or 1)):
+                    tt["autoOrder"] = False
+                    tt["lastOrderResult"] = "success_quota_reached"
+                atomic_write_json(self.targets_path, self.targets)
+            active.unlink(missing_ok=True)
+            self.log_event("ORDER_SUCCESS", target_id, datacenter, note=f"VPS order {order_id}")
+            return
+        except Exception as e:
+            text = str(e)
+            precheckout = stage in {"cart_create", "add_plan", "configure_item", "add_options"}
+            stock_miss = bool(re.search(r"(?i)(out[- ]of[- ]stock|not available|unavailable|not enough stock)", text))
+            if precheckout:
+                active.unlink(missing_ok=True)
+                with self.state_lock:
+                    tt = self.targets.get(target_id)
+                    if tt:
+                        tt["lastOrderAt"] = stamp
+                        tt["lastOrderResult"] = "stock_miss" if stock_miss else f"vps_precheckout_error:{stage}"
+                        if not stock_miss:
+                            tt["autoOrder"] = False
+                        tt["lastError"] = text[-1600:]
+                        atomic_write_json(self.targets_path, self.targets)
+                if stock_miss:
+                    self.log_event("ORDER_MISS", target_id, datacenter, "VPS stock race lost before checkout.")
+                else:
+                    self.log_error(f"VPS pre-checkout {stage} {target_id}: {text}")
+                return
+            reason = (
+                f"VPS order became transaction-ambiguous after account-bound stage={stage}. "
+                f"checkoutConfirmed={checkout_confirmed} orderId={order_id}\n{text}"
+            )
+            self._enter_review(target_id, reason)
+            return
+        finally:
+            if cart_id and not checkout_confirmed:
+                self._delete_public_pricing_cart(cart_id)
+
     def _perform_single_order(
         self, target_id: str, datacenter: str, price_duration: str, price_mode: str,
         budget_info: dict[str, Any]
@@ -4684,8 +5279,9 @@ class Commander:
                 self.cli_capabilities = None
             if ordering_context_changed:
                 for target in self.targets.values():
+                    product_family = str(target.get("productFamily") or "eco")
                     category = normalize_category_key(target.get("category")) or "kimsufi"
-                    if category == "kimsufi":
+                    if product_family == "eco" and category == "kimsufi":
                         continue
                     if target.get("autoOrder"):
                         target["autoOrder"] = False

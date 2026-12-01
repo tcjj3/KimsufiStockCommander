@@ -408,8 +408,8 @@
     <div id="productCatalogSummary" class="analytics-stats"><div class="muted">尚未启用附加产品族。</div></div>
     <div class="table-scroll product-table-scroll">
       <table class="product-table">
-        <thead><tr><th>产品族</th><th>系列 / Plan</th><th>配置</th><th>基础月价</th><th>可用位置</th><th>状态</th></tr></thead>
-        <tbody id="productRows"><tr><td colspan="6" class="muted">暂无附加产品目录</td></tr></tbody>
+        <thead><tr><th>产品族</th><th>系列 / Plan</th><th>配置</th><th>基础月价</th><th>可用位置</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody id="productRows"><tr><td colspan="7" class="muted">暂无附加产品目录</td></tr></tbody>
       </table>
     </div>
     <div id="productCatalogNote" class="hint"></div>
@@ -477,6 +477,23 @@
     <p class="hint">兼容性自检使用<strong>已保存</strong>的 CLI / Endpoint / Country / 产品系列设置；会创建匿名公共 cart 读取价格、Option 与 required configuration，但不会读取 OVH 凭证、不会 assign cart、不会 checkout 或支付。</p>
     <p class="hint">OVH_APP_KEY / OVH_APP_SECRET / OVH_CONSUMER_KEY 只从服务器进程环境变量读取，不写入浏览器或配置文件。“配置月租价格上限”按 P1M/default 的精确配置月价做初筛；如果配置月价未知且启用了上限，自动下单会保守阻止。预算预检和主表周期价都使用同一套 OVH public cart API 原始价格模型。价格均为未税估算，setup fee/其他一次性费用若 CLI 未暴露，不纳入该数值，需由固定/百分比预算缓冲覆盖。</p>
   </section>
+
+  <dialog id="vpsTargetDialog">
+    <form method="dialog" class="dialog-card">
+      <div class="panel-head"><h2>VPS 监控 / 自动抢购目标</h2><button value="cancel" class="secondary">关闭</button></div>
+      <input id="vpsTargetPlan" type="hidden">
+      <div class="grid">
+        <label>Plan<input id="vpsTargetPlanLabel" type="text" disabled></label>
+        <label>操作系统<select id="vpsTargetOs"></select></label>
+        <label>目标数量<input id="vpsTargetQty" type="number" min="1" max="50" value="1"></label>
+        <label>优先级<input id="vpsTargetPriority" type="number" min="0" max="100" value="50"></label>
+        <label class="checkbox-line"><input id="vpsTargetWatch" type="checkbox" checked> 监控库存</label>
+        <label class="checkbox-line"><input id="vpsTargetAuto" type="checkbox"> 自动下单</label>
+      </div>
+      <p class="hint">VPS 自动下单使用 OVH generic cart workflow；必须选择 OS，且受全局机房策略、付款组合、有限预算、持久 REVIEW/active marker 与全局订单锁保护。当前要求 AutoPay。</p>
+      <div class="dialog-actions"><button id="saveVpsTarget" type="button" class="primary" data-admin-action="保存 VPS 抢购目标">保存 VPS 目标</button></div>
+    </form>
+  </dialog>
 
   <dialog id="diagnosticDialog">
     <form method="dialog" class="dialog-card">
