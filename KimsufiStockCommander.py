@@ -2741,7 +2741,7 @@ class Commander:
                 "desiredQty": 1, "completedQty": 0, "orderPriority": 50,
                 "budgetReserveOverride": 0.0, "review": False, "reviewReason": "",
                 "lastState": "unknown", "lastDatacenters": [], "eligibleDatacenter": "",
-                "lastCheckAt": None, "inheritPrice": True,
+                "lastCheckAt": None, "allowDelayedAvailability": False, "inheritPrice": True,
                 "priceDuration": self.settings["orderDefaults"]["priceDuration"],
                 "priceMode": self.settings["orderDefaults"]["priceMode"],
                 "autoPay": bool(self.settings["orderDefaults"]["autoPay"]),
@@ -2757,7 +2757,7 @@ class Commander:
                 t["dedicatedOs"] = os_name
             for k in [
                 "name", "watch", "autoOrder", "desiredQty", "orderPriority",
-                "budgetReserveOverride", "inheritPrice", "priceDuration", "priceMode", "autoPay",
+                "budgetReserveOverride", "allowDelayedAvailability", "inheritPrice", "priceDuration", "priceMode", "autoPay",
             ]:
                 if k in payload:
                     t[k] = payload[k]
@@ -4589,6 +4589,26 @@ class Commander:
 
     # ---------- polling / strategy ----------
 
+
+    def known_datacenters(self) -> list[str]:
+        values: list[str] = list(KNOWN_DCS)
+        for row in self.catalog:
+            values.extend(str(x).lower() for x in (row.get("datacenters", []) or []) if str(x).strip())
+        for rows in self.product_catalogs.values():
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                values.extend(str(x).lower() for x in (row.get("datacenters", []) or []) if str(x).strip())
+                for rule in row.get("datacenterRules", []) or []:
+                    if isinstance(rule, dict) and rule.get("code"):
+                        values.append(str(rule.get("code")).lower())
+                for av in row.get("availability", []) or []:
+                    if isinstance(av, dict) and (av.get("code") or av.get("datacenter")):
+                        values.append(str(av.get("code") or av.get("datacenter")).lower())
+        return sorted(set(x for x in values if x))
+
     def choose_datacenter(self, available: list[str]) -> tuple[str, str]:
         av = [x.lower() for x in available]
         st = self.settings.get("dcStrategy", {})
@@ -4664,8 +4684,12 @@ class Commander:
             return
         available_dcs = list((cfg or {}).get("orderableDatacenters", []) or [])
         in_stock = list((cfg or {}).get("inStockDatacenters", []) or [])
+        allow_delayed = bool(target.get("allowDelayedAvailability", False))
+        eligible_dcs = available_dcs if allow_delayed else in_stock
         state = "available" if available_dcs else "unavailable"
-        chosen_dc, reason = self.choose_datacenter(available_dcs)
+        chosen_dc, reason = self.choose_datacenter(eligible_dcs)
+        if available_dcs and not eligible_dcs and not allow_delayed:
+            reason = "delayed_only_blocked"
         with self.state_lock:
             tt = self.targets.get(target_id)
             if not tt:
@@ -4675,6 +4699,7 @@ class Commander:
             tt["lastState"] = state
             tt["lastDatacenters"] = available_dcs
             tt["baremetalInStockDatacenters"] = in_stock
+            tt["baremetalEligibleDatacenters"] = eligible_dcs
             tt["baremetalAvailability"] = list((cfg or {}).get("datacenters", []) or [])
             tt["eligibleDatacenter"] = chosen_dc
             tt["dcDecision"] = reason
@@ -5903,7 +5928,7 @@ class Commander:
                 "stockHistoryCacheEntries": len(self._stock_history_cache),
             }
 
-        dcs = sorted(set(KNOWN_DCS + [dc for row in catalog for dc in row.get("datacenters", [])]))
+        dcs = self.known_datacenters()
 
         # Compute orderability once per row and reuse it for both price views.
         orderability: dict[str, Any] = {}
@@ -6051,7 +6076,7 @@ class Commander:
                 "productCatalogErrors": dict(self.product_catalog_errors),
                 "authReady": ok,
                 "missingCredentials": missing,
-                "knownDatacenters": sorted(set(KNOWN_DCS + [dc for row in self.catalog for dc in row.get("datacenters", [])])),
+                "knownDatacenters": self.known_datacenters(),
                 "telegramTokenReady": bool(os.environ.get(str(settings.get("notifications", {}).get("telegramTokenEnv", "KSC_TELEGRAM_BOT_TOKEN")))),
             }
         return {
