@@ -147,6 +147,47 @@ def normalize_vps_datacenter_rules(raw: Any) -> dict[str, Any]:
     return {"datacenters": out, "availableDatacenters": available}
 
 
+
+def _catalog_public_plans(catalog: Any) -> list[dict[str, Any]]:
+    if not isinstance(catalog, dict):
+        return []
+    return [
+        dict(x) for x in (catalog.get("plans") or [])
+        if isinstance(x, dict) and str(x.get("planCode") or "").strip()
+    ]
+
+
+def _catalog_public_monthly_price(catalog: Any, plan: dict[str, Any]) -> tuple[float | None, str]:
+    locale = catalog.get("locale") if isinstance(catalog, dict) and isinstance(catalog.get("locale"), dict) else {}
+    currency = str(locale.get("currencyCode") or "").upper()
+    candidates: list[tuple[int, float]] = []
+    for pricing in plan.get("pricings", []) or []:
+        if not isinstance(pricing, dict):
+            continue
+        raw_price = pricing.get("price")
+        try:
+            amount = float(raw_price) / 100000000.0
+        except (TypeError, ValueError):
+            continue
+        if amount < 0:
+            continue
+        score = 0
+        if str(pricing.get("mode") or "").lower() == "default":
+            score += 4
+        if int(pricing.get("interval") or 0) == 1 and str(pricing.get("intervalUnit") or "").lower() == "month":
+            score += 4
+        capacities = {str(x).lower() for x in (pricing.get("capacities") or [])}
+        if "renew" in capacities:
+            score += 2
+        if str(pricing.get("type") or "").lower() in {"rental", "purchase"}:
+            score += 1
+        candidates.append((score, amount))
+    if not candidates:
+        return None, currency
+    candidates.sort(key=lambda x: (-x[0], x[1]))
+    return candidates[0][1], currency
+
+
 def _catalog_config_values(catalog: Any, plan_code: str, label: str) -> list[str]:
     values: list[str] = []
     plan = str(plan_code or "")
@@ -3278,28 +3319,56 @@ class Commander:
         url = self._ovh_public_url(path)
         if query:
             url += "?" + urlencode({k: v for k, v in query.items() if v is not None})
+        method_u = method.upper()
         data = None if body is None else json.dumps(body).encode("utf-8")
-        req = Request(url, data=data, method=method.upper())
-        req.add_header("Accept", "application/json")
-        req.add_header("User-Agent", f"KimsufiStockCommander/{APP_VERSION}")
-        if data is not None:
-            req.add_header("Content-Type", "application/json")
-        try:
-            with urlopen(req, timeout=timeout) as resp:
-                raw = resp.read()
-        except Exception as e:
-            detail = ""
+        attempts = 3 if method_u == "GET" else 1
+        last_error: Exception | None = None
+        last_detail = ""
+        for attempt in range(attempts):
+            req = Request(url, data=data, method=method_u)
+            req.add_header("Accept", "application/json")
+            req.add_header("User-Agent", f"KimsufiStockCommander/{APP_VERSION}")
+            if data is not None:
+                req.add_header("Content-Type", "application/json")
             try:
-                detail = e.read().decode("utf-8", "replace")[:1200]  # type: ignore[attr-defined]
-            except Exception:
-                pass
-            raise RuntimeError(f"OVH public API {method.upper()} {path} failed: {e}{(' | '+detail) if detail else ''}") from e
-        if not raw:
-            return None
-        try:
-            return json.loads(raw.decode("utf-8"))
-        except Exception as e:
-            raise RuntimeError(f"OVH public API returned invalid JSON for {path}: {raw[:400]!r}") from e
+                with urlopen(req, timeout=timeout) as resp:
+                    raw = resp.read()
+                if not raw:
+                    return None
+                try:
+                    return json.loads(raw.decode("utf-8"))
+                except Exception as e:
+                    raise RuntimeError(f"OVH public API returned invalid JSON for {path}: {raw[:400]!r}") from e
+            except Exception as e:
+                last_error = e
+                detail = ""
+                try:
+                    detail = e.read().decode("utf-8", "replace")[:1200]  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+                last_detail = detail
+                error_text = str(e).lower()
+                transient = (
+                    "timed out" in error_text
+                    or "timeout" in error_text
+                    or "10060" in error_text
+                    or "connection reset" in error_text
+                    or "remote end closed" in error_text
+                    or "temporarily unavailable" in error_text
+                    or "http error 429" in error_text
+                    or "http error 502" in error_text
+                    or "http error 503" in error_text
+                    or "http error 504" in error_text
+                )
+                if method_u == "GET" and transient and attempt + 1 < attempts:
+                    time.sleep(0.75 * (2 ** attempt))
+                    continue
+                break
+        assert last_error is not None
+        raise RuntimeError(
+            f"OVH public API {method_u} {path} failed after {attempts if method_u == 'GET' else 1} attempt(s): "
+            f"{last_error}{(' | '+last_detail) if last_detail else ''}"
+        ) from last_error
 
 
     def _ovh_auth_timestamp(self) -> int:
@@ -4048,130 +4117,120 @@ class Commander:
         return float(preferred.get("amount") or 0), str(preferred.get("currency") or "")
 
     def refresh_vps_catalog(self) -> list[dict[str, Any]]:
-        cart_id = self._create_public_pricing_cart()
-        try:
-            raw_plans = self._ovh_public_json("GET", f"/order/cart/{cart_id}/vps")
-            plans = raw_plans if isinstance(raw_plans, list) else []
+        public_catalog = self._ovh_public_json(
+            "GET", "/order/catalog/public/vps",
+            query={"ovhSubsidiary": str(self.settings.get("country", "IE"))},
+            timeout=90,
+        )
+        plans = _catalog_public_plans(public_catalog)
+        if not plans:
+            raise ValueError("OVH public VPS catalog returned no plans")
+        workers = max(1, min(6, int(self.settings.get("catalogWorkers", 4))))
+
+        def build(plan: dict[str, Any]) -> dict[str, Any]:
+            code = str(plan.get("planCode", "") or "")
+            if not code:
+                raise ValueError("VPS plan without planCode")
+            rule_error = ""
             try:
-                public_catalog = self._ovh_public_json(
-                    "GET", "/order/catalog/public/vps",
-                    query={"ovhSubsidiary": str(self.settings.get("country", "IE"))},
-                )
-            except Exception:
-                public_catalog = {}
-            workers = max(1, min(6, int(self.settings.get("catalogWorkers", 4))))
+                rules = self._vps_datacenter_rules(code)
+            except Exception as e:
+                rules = {"datacenters": [], "availableDatacenters": []}
+                rule_error = str(e)
+            amount, currency = _catalog_public_monthly_price(public_catalog, plan)
+            available = list(rules.get("availableDatacenters", []) or [])
+            return {
+                "id": f"vps|{code}",
+                "productFamily": "vps",
+                "productLabel": PRODUCT_FAMILY_LABELS["vps"],
+                "planCode": code,
+                "name": str(plan.get("invoiceName") or plan.get("product") or code),
+                "productType": str(plan.get("pricingType") or ""),
+                "monthlyPrice": amount,
+                "currency": currency,
+                "status": "available" if available else ("unknown" if rule_error else "unavailable"),
+                "datacenters": available,
+                "datacenterRules": list(rules.get("datacenters", []) or []),
+                "osChoices": _catalog_config_values(public_catalog, code, "vps_os"),
+                "catalogDatacenters": [x.lower() for x in _catalog_config_values(public_catalog, code, "vps_datacenter")],
+                "availabilityError": rule_error,
+            }
 
-            def build(plan: dict[str, Any]) -> dict[str, Any]:
-                code = str(plan.get("planCode", "") or "")
-                if not code:
-                    raise ValueError("VPS plan without planCode")
-                rule_error = ""
-                try:
-                    rules = self._vps_datacenter_rules(code)
-                except Exception as e:
-                    rules = {"datacenters": [], "availableDatacenters": []}
-                    rule_error = str(e)
-                amount, currency = self._product_plan_monthly_default(plan)
-                available = list(rules.get("availableDatacenters", []) or [])
-                return {
-                    "id": f"vps|{code}",
-                    "productFamily": "vps",
-                    "productLabel": PRODUCT_FAMILY_LABELS["vps"],
-                    "planCode": code,
-                    "name": str(plan.get("productName") or code),
-                    "productType": str(plan.get("productType") or ""),
-                    "monthlyPrice": amount,
-                    "currency": currency,
-                    "status": "available" if available else ("unknown" if rule_error else "unavailable"),
-                    "datacenters": available,
-                    "datacenterRules": list(rules.get("datacenters", []) or []),
-                    "osChoices": _catalog_config_values(public_catalog, code, "vps_os"),
-                    "catalogDatacenters": [x.lower() for x in _catalog_config_values(public_catalog, code, "vps_datacenter")],
-                    "availabilityError": rule_error,
-                }
-
-            rows: list[dict[str, Any]] = []
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futs = [pool.submit(build, p) for p in plans if isinstance(p, dict)]
-                for fut in as_completed(futs):
-                    rows.append(fut.result())
-            rows.sort(key=lambda x: (str(x.get("name", "")), str(x.get("planCode", ""))))
-            return rows
-        finally:
-            self._delete_public_pricing_cart(cart_id)
+        rows: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(build, p) for p in plans]
+            for fut in as_completed(futs):
+                rows.append(fut.result())
+        rows.sort(key=lambda x: (str(x.get("name", "")), str(x.get("planCode", ""))))
+        return rows
 
     def refresh_baremetal_catalog(self) -> list[dict[str, Any]]:
-        cart_id = self._create_public_pricing_cart()
-        try:
-            raw_plans = self._ovh_public_json("GET", f"/order/cart/{cart_id}/baremetalServers")
-            plans = [x for x in (raw_plans if isinstance(raw_plans, list) else []) if isinstance(x, dict)]
+        public_catalog = self._ovh_public_json(
+            "GET", "/order/catalog/public/baremetalServers",
+            query={"ovhSubsidiary": str(self.settings.get("country", "IE"))},
+            timeout=90,
+        )
+        plans = _catalog_public_plans(public_catalog)
+        if not plans:
+            raise ValueError("OVH public Bare Metal catalog returned no plans")
+        workers = max(1, min(6, int(self.settings.get("catalogWorkers", 4))))
+
+        def build_plan(plan: dict[str, Any]) -> list[dict[str, Any]]:
+            code = str(plan.get("planCode", "") or "")
+            if not code:
+                return []
+            amount, currency = _catalog_public_monthly_price(public_catalog, plan)
             try:
-                public_catalog = self._ovh_public_json(
-                    "GET", "/order/catalog/public/baremetalServers",
-                    query={"ovhSubsidiary": str(self.settings.get("country", "IE"))},
+                avail_raw = self._ovh_public_json(
+                    "GET", "/dedicated/server/datacenter/availabilities",
+                    query={"planCode": code},
                 )
-            except Exception:
-                public_catalog = {}
-            workers = max(1, min(6, int(self.settings.get("catalogWorkers", 4))))
+                configs = normalize_baremetal_availability(avail_raw, plan_code=code)
+                error = ""
+            except Exception as e:
+                configs = []
+                error = str(e)
+            if not configs:
+                configs = [{
+                    "fqn": code, "planCode": code, "memory": "", "storage": "",
+                    "systemStorage": "", "datacenters": [], "orderableDatacenters": [],
+                    "inStockDatacenters": [],
+                }]
+            out: list[dict[str, Any]] = []
+            for cfg in configs:
+                orderable = list(cfg.get("orderableDatacenters", []) or [])
+                instock = list(cfg.get("inStockDatacenters", []) or [])
+                fqn = str(cfg.get("fqn") or code)
+                out.append({
+                    "id": f"baremetalServers|{fqn}",
+                    "productFamily": "baremetalServers",
+                    "productLabel": PRODUCT_FAMILY_LABELS["baremetalServers"],
+                    "range": classify_baremetal_range(code),
+                    "planCode": code,
+                    "name": str(plan.get("invoiceName") or plan.get("product") or code),
+                    "productType": str(plan.get("pricingType") or ""),
+                    "memory": str(cfg.get("memory") or ""),
+                    "storage": str(cfg.get("storage") or ""),
+                    "systemStorage": str(cfg.get("systemStorage") or ""),
+                    "monthlyPrice": amount,
+                    "currency": currency,
+                    "status": "in_stock" if instock else ("orderable" if orderable else ("unknown" if error else "unavailable")),
+                    "datacenters": instock or orderable,
+                    "availability": list(cfg.get("datacenters", []) or []),
+                    "catalogDatacenters": [x.lower() for x in _catalog_config_values(public_catalog, code, "dedicated_datacenter")],
+                    "osChoices": _catalog_config_values(public_catalog, code, "dedicated_os"),
+                    "regionChoices": _catalog_config_values(public_catalog, code, "region"),
+                    "availabilityError": error,
+                })
+            return out
 
-            def build_plan(plan: dict[str, Any]) -> list[dict[str, Any]]:
-                code = str(plan.get("planCode", "") or "")
-                if not code:
-                    return []
-                amount, currency = self._product_plan_monthly_default(plan)
-                try:
-                    avail_raw = self._ovh_public_json(
-                        "GET", "/dedicated/server/datacenter/availabilities",
-                        query={"planCode": code},
-                    )
-                    configs = normalize_baremetal_availability(avail_raw, plan_code=code)
-                    error = ""
-                except Exception as e:
-                    configs = []
-                    error = str(e)
-                if not configs:
-                    configs = [{
-                        "fqn": code, "planCode": code, "memory": "", "storage": "",
-                        "systemStorage": "", "datacenters": [], "orderableDatacenters": [],
-                        "inStockDatacenters": [],
-                    }]
-                out: list[dict[str, Any]] = []
-                for cfg in configs:
-                    orderable = list(cfg.get("orderableDatacenters", []) or [])
-                    instock = list(cfg.get("inStockDatacenters", []) or [])
-                    fqn = str(cfg.get("fqn") or code)
-                    out.append({
-                        "id": f"baremetalServers|{fqn}",
-                        "productFamily": "baremetalServers",
-                        "productLabel": PRODUCT_FAMILY_LABELS["baremetalServers"],
-                        "range": classify_baremetal_range(code),
-                        "planCode": code,
-                        "name": str(plan.get("productName") or code),
-                        "productType": str(plan.get("productType") or ""),
-                        "memory": str(cfg.get("memory") or ""),
-                        "storage": str(cfg.get("storage") or ""),
-                        "systemStorage": str(cfg.get("systemStorage") or ""),
-                        "monthlyPrice": amount,
-                        "currency": currency,
-                        "status": "in_stock" if instock else ("orderable" if orderable else ("unknown" if error else "unavailable")),
-                        "datacenters": instock or orderable,
-                        "availability": list(cfg.get("datacenters", []) or []),
-                        "catalogDatacenters": [x.lower() for x in _catalog_config_values(public_catalog, code, "dedicated_datacenter")],
-                        "osChoices": _catalog_config_values(public_catalog, code, "dedicated_os"),
-                        "regionChoices": _catalog_config_values(public_catalog, code, "region"),
-                        "availabilityError": error,
-                    })
-                return out
-
-            rows: list[dict[str, Any]] = []
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futs = [pool.submit(build_plan, p) for p in plans]
-                for fut in as_completed(futs):
-                    rows.extend(fut.result())
-            rows.sort(key=lambda x: (str(x.get("range", "")), str(x.get("name", "")), str(x.get("memory", "")), str(x.get("storage", ""))))
-            return rows
-        finally:
-            self._delete_public_pricing_cart(cart_id)
+        rows: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(build_plan, p) for p in plans]
+            for fut in as_completed(futs):
+                rows.extend(fut.result())
+        rows.sort(key=lambda x: (str(x.get("range", "")), str(x.get("name", "")), str(x.get("memory", "")), str(x.get("storage", ""))))
+        return rows
 
 
     def _cloud_project_service(self) -> str:
@@ -4336,6 +4395,10 @@ class Commander:
                 elif family == "baremetalServers":
                     rows = self.refresh_baremetal_catalog()
                 elif family == "publicCloud":
+                    if not self._cloud_project_service():
+                        results[family] = []
+                        self.product_catalog_errors.pop(family, None)
+                        continue
                     rows = self.refresh_public_cloud_catalog()
                 else:
                     raise ValueError(f"unsupported product family: {family}")

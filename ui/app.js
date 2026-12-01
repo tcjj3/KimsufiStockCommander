@@ -636,6 +636,10 @@ function renderProductCatalogs(){
   const errors=rt.productCatalogErrors||{};
   const notes=[];
   if(Object.keys(errors).length)notes.push('目录错误：'+Object.entries(errors).map(([k,v])=>`${productFamilyLabels[k]||k}: ${v}`).join(' | '));
+  const enabledFamilies=new Set(state.data?.settings?.productFamilies||['eco']);
+  if(enabledFamilies.has('publicCloud')&&!state.data?.settings?.cloudProjectService&&counts.publicCloud===0&&!errors.publicCloud){
+    notes.push('Public Cloud：未配置 Project ID，已跳过（也可通过 OVH_CLOUD_PROJECT_SERVICE 提供）。');
+  }
   if(rows.length>shown.length)notes.push(`UI 仅显示前 ${shown.length}/${rows.length} 行；后端缓存保留全部结果。`);
   $('#productCatalogNote').textContent=notes.join(' ');
   document.querySelectorAll('.vps-target-btn').forEach(b=>b.addEventListener('click',()=>openVpsTarget(b.dataset.plan)));
