@@ -7853,7 +7853,7 @@ class Handler(BaseHTTPRequestHandler):
         except MemoryError as e:
             self.commander._mark_memory_fault(e, "HTTP JSON streaming")
             self.close_connection = True
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.close_connection = True
 
     def _send_memory_pressure(self, context: str) -> None:
@@ -7882,7 +7882,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
 
     def _read_json(self) -> dict[str, Any]:
         n = int(self.headers.get("Content-Length") or "0")

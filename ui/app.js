@@ -253,7 +253,14 @@ async function api(path, method='GET', body=null, timeoutMs=30000, options={}){
   try{
     const headers={'Content-Type':'application/json',...authHeaders(token)};
     const r=await fetch(path,{method,headers,body:body?JSON.stringify(body):null,signal:controller.signal,cache:'no-store'});
-    const data=await r.json().catch(()=>({}));
+    let data;
+    try{
+      data=await r.json();
+    }catch(parseError){
+      if(parseError?.name==='AbortError')throw parseError;
+      if(!r.ok)data={};
+      else throw new Error(path+' 返回了不完整或无效的 JSON 响应');
+    }
     if(r.status===401){
       // A one-shot Admin credential is independent of the base Read identity.
       if(options.token)throw new Error('临时 Admin Token 已失效，请重新授权');
@@ -673,7 +680,9 @@ function openVpsTarget(planCode){
 }
 
 function renderStatus(){
-  const d=state.data, rt=d.runtime, s=d.settings;
+  const d=state.data;
+  if(!d?.runtime||!d?.settings)return;
+  const rt=d.runtime, s=d.settings;
   const arm=$('#globalArm'); arm.checked=!!s.autoOrderArmed; arm.closest('.arm-switch').classList.toggle('armed',arm.checked);
   const bp=s.budgetPolicy||{}, autoPay=!!s.orderDefaults?.autoPay;
   const finiteBudgetSafe=!autoPay||bp.requireFiniteForAutoPay===false||(!!bp.enabled&&Number(bp.totalLimit||0)>0);
@@ -1133,6 +1142,16 @@ function exportReplay(){
   const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`kimsufi-strategy-replay-${new Date().toISOString().replace(/[:.]/g,'-')}.csv`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
+
+function assertStatePayload(payload,{light=false}={}){
+  if(!payload||typeof payload!=='object')throw new Error('状态接口返回了空响应');
+  if(!payload.settings||typeof payload.settings!=='object')throw new Error('状态接口响应缺少 settings，已保留上一份状态');
+  if(!payload.runtime||typeof payload.runtime!=='object')throw new Error('状态接口响应缺少 runtime，已保留上一份状态');
+  if(!payload.targets||typeof payload.targets!=='object')throw new Error('状态接口响应缺少 targets，已保留上一份状态');
+  if(light&&payload.light!==true)throw new Error('轻量状态接口返回了错误响应类型');
+  return payload;
+}
+
 async function refreshState(rebuild=true,forceSettings=false){
   if(state.ui.stateRefresh)return state.ui.stateRefresh;
   const task=(async()=>{
@@ -1140,7 +1159,9 @@ async function refreshState(rebuild=true,forceSettings=false){
       const previous=state.data;
       const oldCatalogLen=previous?.catalog?.length||0;
       const useLight=!rebuild&&!!previous;
-      let fresh=await api(useLight?'/api/state?light=1':'/api/state','GET',null,8000);
+      const stateTimeoutMs=useLight?12000:30000;
+      let fresh=await api(useLight?'/api/state?light=1':'/api/state','GET',null,stateTimeoutMs);
+      assertStatePayload(fresh,{light:useLight});
       let catalogChanged=false;
       if(fresh?.light&&previous){
         catalogChanged=(fresh.runtime?.catalogUpdatedAt||'')!==(previous.runtime?.catalogUpdatedAt||'');
@@ -1154,6 +1175,7 @@ async function refreshState(rebuild=true,forceSettings=false){
           orderability:previous.orderability||{}
         };
       }
+      assertStatePayload(fresh,{light:false});
       reconcilePendingTargets(fresh);
       state.data=fresh;
       state.ui.lastStateError='';
