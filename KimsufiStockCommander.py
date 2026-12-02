@@ -5016,7 +5016,10 @@ class Commander:
         self._known_datacenters_cache = self._scan_known_datacenters()
 
     def known_datacenters(self) -> list[str]:
-        return list(self._known_datacenters_cache)
+        # Preserve the public method's historical live-scan semantics for
+        # diagnostics/tests and low-frequency callers.  light_snapshot bypasses
+        # this method and reads the refresh-time cache directly.
+        return self._scan_known_datacenters()
 
     def choose_datacenter(self, available: list[str]) -> tuple[str, str]:
         av = [x.lower() for x in available]
@@ -6488,7 +6491,7 @@ class Commander:
                 "productCatalogErrors": dict(self.product_catalog_errors),
                 "authReady": ok,
                 "missingCredentials": missing,
-                "knownDatacenters": self.known_datacenters(),
+                "knownDatacenters": list(self._known_datacenters_cache),
                 "telegramTokenReady": bool(os.environ.get(str(settings.get("notifications", {}).get("telegramTokenEnv", "KSC_TELEGRAM_BOT_TOKEN")))),
             }
         return {
