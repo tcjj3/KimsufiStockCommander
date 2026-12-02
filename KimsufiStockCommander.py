@@ -59,6 +59,13 @@ OVH_API_BASES = {
     "ovh-ca": "https://ca.api.ovh.com/1.0",
     "ovh-us": "https://api.us.ovhcloud.com/1.0",
 }
+# OVH's modern v1/v2 reference APIs use the ovhcloud.com hosts.  The legacy
+# /1.0 catalog/order API remains on the historical endpoint above.
+OVH_MODERN_API_BASES = {
+    "ovh-eu": "https://api.eu.ovhcloud.com",
+    "ovh-ca": "https://api.eu.ovhcloud.com",
+    "ovh-us": "https://api.us.ovhcloud.com",
+}
 SUPPORTED_CATEGORIES = ("kimsufi", "soyoustart", "rise")
 CATEGORY_LABELS = {
     "kimsufi": "Kimsufi",
@@ -148,13 +155,35 @@ def normalize_vps_datacenter_rules(raw: Any) -> dict[str, Any]:
 
 
 
-def _catalog_public_plans(catalog: Any) -> list[dict[str, Any]]:
+def _catalog_public_plans(catalog: Any, required_tag: str = "") -> list[dict[str, Any]]:
     if not isinstance(catalog, dict):
         return []
-    return [
-        dict(x) for x in (catalog.get("plans") or [])
-        if isinstance(x, dict) and str(x.get("planCode") or "").strip()
-    ]
+    out: list[dict[str, Any]] = []
+    for item in catalog.get("plans") or []:
+        if not isinstance(item, dict) or not str(item.get("planCode") or "").strip():
+            continue
+        if required_tag:
+            blobs = item.get("blobs") if isinstance(item.get("blobs"), dict) else {}
+            tags = {str(x) for x in (blobs.get("tags") or [])}
+            if required_tag not in tags:
+                continue
+        out.append(dict(item))
+    return out
+
+
+def normalize_vps_aggregated_datacenter_rules(raw: Any) -> dict[str, dict[str, Any]]:
+    models = raw.get("models") if isinstance(raw, dict) else []
+    if not isinstance(models, list):
+        models = []
+    out: dict[str, dict[str, Any]] = {}
+    for item in models:
+        if not isinstance(item, dict):
+            continue
+        plan = str(item.get("planCode") or "").strip()
+        if not plan:
+            continue
+        out[plan] = normalize_vps_datacenter_rules({"datacenters": item.get("datacenters") or []})
+    return out
 
 
 def _catalog_public_monthly_price(catalog: Any, plan: dict[str, Any]) -> tuple[float | None, str]:
@@ -692,6 +721,9 @@ class Commander:
         self.catalog_updated_at: str | None = None
 
         self.state_lock = threading.RLock()
+        # High-frequency state requests must never rescan the potentially huge
+        # product catalog.  Rebuild this cache only when a catalog is replaced.
+        self._known_datacenters_cache = self._scan_known_datacenters()
         # /api/state is relatively expensive because it derives orderability and
         # configuration pricing for the whole catalog.  Keep that work off the
         # mutable-state lock and never let concurrent browser polls queue a train
@@ -2663,7 +2695,10 @@ class Commander:
                     "partial catalog failure: " + "; ".join(f"{k}: {v}" for k, v in category_errors.items())
                     if category_errors else None
                 )
-                atomic_write_json(self.catalog_path, self.catalog)
+            # Serialize the potentially large catalog outside state_lock so
+            # /api/state?light=1 cannot queue behind disk I/O / JSON encoding.
+            atomic_write_json(self.catalog_path, rows)
+            self._refresh_known_datacenters_cache()
             self.log_event(
                 "CATALOG_REFRESH",
                 note=f"categories={','.join(categories)} / {len(plans)} plans / {len(rows)} variants",
@@ -3307,10 +3342,13 @@ class Commander:
         return base.rstrip("/")
 
     def _ovh_public_url(self, path: str) -> str:
-        base = self._ovh_api_base()
-        if (path.startswith("/v1/") or path.startswith("/v2/")) and base.endswith("/1.0"):
-            base = base[:-4]
-        return base + path
+        endpoint = str(self.settings.get("endpoint", "ovh-eu"))
+        if path.startswith("/v1/") or path.startswith("/v2/"):
+            base = OVH_MODERN_API_BASES.get(endpoint)
+            if not base:
+                raise ValueError(f"unsupported OVH API endpoint for modern API: {endpoint}")
+            return base.rstrip("/") + path
+        return self._ovh_api_base() + path
 
     def _ovh_public_json(
         self, method: str, path: str, *, query: dict[str, Any] | None = None,
@@ -4122,21 +4160,49 @@ class Commander:
             query={"ovhSubsidiary": str(self.settings.get("country", "IE"))},
             timeout=90,
         )
-        plans = _catalog_public_plans(public_catalog)
+        # The public catalog contains order options/addons as well as base VPS
+        # offers.  OVH marks models currently sold through the order funnel with
+        # blobs.tags=order-funnel:show; use that source-of-truth instead of
+        # guessing from planCode prefixes.
+        plans = _catalog_public_plans(public_catalog, required_tag="order-funnel:show")
         if not plans:
-            raise ValueError("OVH public VPS catalog returned no plans")
+            raise ValueError("OVH public VPS catalog returned no order-funnel plans")
         workers = max(1, min(6, int(self.settings.get("catalogWorkers", 4))))
+
+        plan_codes = [str(p.get("planCode") or "").strip() for p in plans if str(p.get("planCode") or "").strip()]
+        aggregate_rules: dict[str, dict[str, Any]] = {}
+        aggregate_error = ""
+        if plan_codes:
+            try:
+                aggregate_raw = self._ovh_public_json(
+                    "GET", "/v1/vps/order/rule/datacenter/aggregated",
+                    query={
+                        "ovhSubsidiary": str(self.settings.get("country", "IE")),
+                        "planCodes": ",".join(plan_codes),
+                    },
+                    timeout=60,
+                )
+                aggregate_rules = normalize_vps_aggregated_datacenter_rules(aggregate_raw)
+            except Exception as e:
+                # Keep the old per-plan probe as a compatibility fallback.  This
+                # also protects other OVH regions if the aggregated endpoint
+                # temporarily lags the single-plan endpoint.
+                aggregate_error = str(e)
 
         def build(plan: dict[str, Any]) -> dict[str, Any]:
             code = str(plan.get("planCode", "") or "")
             if not code:
                 raise ValueError("VPS plan without planCode")
             rule_error = ""
-            try:
-                rules = self._vps_datacenter_rules(code)
-            except Exception as e:
-                rules = {"datacenters": [], "availableDatacenters": []}
-                rule_error = str(e)
+            rules = aggregate_rules.get(code)
+            if rules is None:
+                try:
+                    rules = self._vps_datacenter_rules(code)
+                except Exception as e:
+                    rules = {"datacenters": [], "availableDatacenters": []}
+                    rule_error = str(e)
+                    if aggregate_error:
+                        rule_error = f"aggregated: {aggregate_error} ; single: {rule_error}"
             amount, currency = _catalog_public_monthly_price(public_catalog, plan)
             available = list(rules.get("availableDatacenters", []) or [])
             return {
@@ -4419,7 +4485,12 @@ class Commander:
                     self.product_catalogs.pop(family, None)
                     self.product_catalog_errors.pop(family, None)
                     self.product_catalog_updated_at.pop(family, None)
-            atomic_write_json(self.product_catalog_path, self.product_catalogs)
+            # Lists are replaced wholesale and never mutated by the serializer;
+            # a shallow top-level snapshot is enough to move expensive JSON I/O
+            # out of state_lock.
+            product_catalog_snapshot = dict(self.product_catalogs)
+        atomic_write_json(self.product_catalog_path, product_catalog_snapshot)
+        self._refresh_known_datacenters_cache()
         return {
             "families": families,
             "counts": {k: len(v) for k, v in self.product_catalogs.items()},
@@ -4917,9 +4988,14 @@ class Commander:
     # ---------- polling / strategy ----------
 
 
-    def known_datacenters(self) -> list[str]:
+    def _scan_known_datacenters(self) -> list[str]:
         values: list[str] = list(KNOWN_DCS)
+        # Catalog objects are replaced wholesale during refresh.  Reading the
+        # current references here is safe and, importantly, happens outside the
+        # high-frequency state_lock path.
         for row in self.catalog:
+            if not isinstance(row, dict):
+                continue
             values.extend(str(x).lower() for x in (row.get("datacenters", []) or []) if str(x).strip())
         for rows in self.product_catalogs.values():
             if not isinstance(rows, list):
@@ -4935,6 +5011,12 @@ class Commander:
                     if isinstance(av, dict) and (av.get("code") or av.get("datacenter")):
                         values.append(str(av.get("code") or av.get("datacenter")).lower())
         return sorted(set(x for x in values if x))
+
+    def _refresh_known_datacenters_cache(self) -> None:
+        self._known_datacenters_cache = self._scan_known_datacenters()
+
+    def known_datacenters(self) -> list[str]:
+        return list(self._known_datacenters_cache)
 
     def choose_datacenter(self, available: list[str]) -> tuple[str, str]:
         av = [x.lower() for x in available]
