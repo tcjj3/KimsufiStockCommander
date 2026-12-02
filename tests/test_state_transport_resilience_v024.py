@@ -16,4 +16,24 @@ assert "assertStatePayload" in js
 assert "状态接口响应缺少 settings" in js
 assert "const stateTimeoutMs=useLight?12000:30000;" in js
 assert "if(!d?.runtime||!d?.settings)return;" in js
+assert "product_catalog_snapshot = dict(self.product_catalogs)" in py
+assert "atomic_write_json(self.product_catalog_path, product_catalog_snapshot)" in py
+
+# light_snapshot must read the cached datacenter set rather than walking the
+# full Eco/Bare Metal/VPS catalogs while a large refresh is being serialized.
+class PoisonList(list):
+    def __iter__(self):
+        raise AssertionError("light snapshot rescanned a large catalog")
+
+import tempfile
+with tempfile.TemporaryDirectory() as td:
+    app_root=Path(td); (app_root/"ui").mkdir()
+    commander=mod.Commander(app_root,demo=True)
+    commander.catalog=PoisonList([{"datacenters":["gra"]}])
+    commander.product_catalogs={"vps":PoisonList([{"datacenters":["waw"]}])}
+    commander._known_datacenters_cache=["bhs","gra","waw"]
+    snap=commander.light_snapshot()
+    assert snap["light"] is True
+    assert snap["runtime"]["knownDatacenters"] == ["bhs","gra","waw"]
+
 print("v0.24 state transport abort resilience regression: OK")
