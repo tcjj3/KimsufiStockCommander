@@ -11,6 +11,7 @@ js=(root/"ui"/"app.js").read_text(encoding="utf-8")
 
 assert "except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):" in py
 assert "r.json().catch(()=>({}))" not in js
+assert "return {ok:false,error:e,status:r.status}" in js
 assert "assertStatePayload" in js
 assert "状态接口响应缺少 settings" in js
 assert "const stateTimeoutMs=useLight?12000:30000;" in js

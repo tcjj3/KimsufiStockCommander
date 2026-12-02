@@ -147,7 +147,8 @@ async function validateApiToken(token){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
   try{
     const r=await fetch('/api/auth/check',{headers:{...authHeaders(token)},signal:controller.signal,cache:'no-store'});
-    const data=await r.json().catch(()=>({}));
+    let data;
+    try{data=await r.json()}catch(e){return {ok:false,error:e,status:r.status}}
     return {ok:r.ok&&data.authenticated===true,data,status:r.status};
   }catch(e){return {ok:false,error:e};}finally{clearTimeout(timer)}
 }
@@ -291,7 +292,11 @@ async function apiBlob(path,timeoutMs=30000){
   try{
     const r=await fetch(path,{headers:{...authHeaders()},signal:controller.signal,cache:'no-store'});
     if(r.status===401){handleUnauthorized();throw new Error('API 未认证')}
-    if(!r.ok){const data=await r.json().catch(()=>({}));throw new Error(data.error||`${r.status} ${r.statusText}`)}
+    if(!r.ok){
+      let data={};
+      try{data=await r.json()}catch{}
+      throw new Error(data.error||`${r.status} ${r.statusText}`)
+    }
     return await r.blob();
   }finally{clearTimeout(timer)}
 }
