@@ -45,23 +45,42 @@ with tempfile.TemporaryDirectory() as td:
     assert c._price_cache_key("foo", "eco").endswith("|foo")
     assert "|eco|" not in c._price_cache_key("foo", "eco")
     assert c._price_cache_key("foo", "vps").endswith("|vps|foo")
-    assert c._ovh_public_url("/v1/vps/order/rule/datacenter").endswith("/v1/vps/order/rule/datacenter")
-    assert "/1.0/v1/" not in c._ovh_public_url("/v1/vps/order/rule/datacenter")
+    assert c._ovh_public_url("/v1/vps/order/rule/datacenter") == "https://api.eu.ovhcloud.com/v1/vps/order/rule/datacenter"
+    assert c._ovh_public_url("/v2/publicCloud/project/demo") == "https://api.eu.ovhcloud.com/v2/publicCloud/project/demo"
 
     calls = []
     def fake(method, path, query=None, body=None, timeout=45):
         calls.append((method, path, query))
         if path == "/order/catalog/public/vps":
-            return {"locale":{"currencyCode":"EUR"},"plans":[{
-                "planCode":"vps-demo-1","invoiceName":"VPS Demo 1","pricingType":"rental",
-                "pricings":[{"mode":"default","interval":1,"intervalUnit":"month","type":"rental","price":420000000}],
-                "configurations":[
-                    {"name":"vps_datacenter","values":["WAW","GRA"]},
-                    {"name":"vps_os","values":["Debian 13","Ubuntu 26.04"]},
-                ],
-            }]}
+            return {"locale":{"currencyCode":"EUR"},"plans":[
+                {
+                    "planCode":"vps-demo-1","invoiceName":"VPS Demo 1","pricingType":"rental",
+                    "blobs":{"tags":["order-funnel:show"],"commercial":{"line":"2027"}},
+                    "pricings":[{"mode":"default","interval":1,"intervalUnit":"month","type":"rental","price":420000000}],
+                    "configurations":[
+                        {"name":"vps_datacenter","values":["WAW","GRA"]},
+                        {"name":"vps_os","values":["Debian 13","Ubuntu 26.04"]},
+                    ],
+                },
+                {
+                    "planCode":"option-linux","invoiceName":"Linux","pricingType":"rental",
+                    "blobs":{"tags":[]},
+                    "pricings":[{"mode":"default","interval":1,"intervalUnit":"month","type":"rental","price":0}],
+                },
+                {
+                    "planCode":"vps-retired","invoiceName":"Retired VPS","pricingType":"rental",
+                    "blobs":{"tags":["website:show"]},
+                    "pricings":[{"mode":"default","interval":1,"intervalUnit":"month","type":"rental","price":100000000}],
+                },
+            ]}
+        if path == "/v1/vps/order/rule/datacenter/aggregated":
+            assert query["planCodes"] == "vps-demo-1", query
+            return {"models":[{"planCode":"vps-demo-1","datacenters":[
+                {"code":"WAW","linuxStatus":"available","status":"available"},
+                {"code":"GRA","linuxStatus":"unavailable","status":"unavailable"},
+            ]}]}
         if path == "/v1/vps/order/rule/datacenter":
-            return {"datacenters":[{"code":"WAW","linux":{"status":"available"}},{"code":"GRA","linux":{"status":"unavailable"}}]}
+            raise AssertionError("single-plan VPS availability should not be used when aggregated succeeded")
         if path == "/order/catalog/public/baremetalServers":
             return {"locale":{"currencyCode":"EUR"},"plans":[{
                 "planCode":"25scale-demo","invoiceName":"Scale Demo","pricingType":"rental",
@@ -85,10 +104,13 @@ with tempfile.TemporaryDirectory() as td:
     result = c.refresh_product_catalogs()
     assert result["errors"] == {}, result
     assert len(c.product_catalogs["vps"]) == 1
+    assert c.product_catalogs["vps"][0]["planCode"] == "vps-demo-1"
     assert c.product_catalogs["vps"][0]["datacenters"] == ["waw"]
     assert c.product_catalogs["vps"][0]["monthlyPrice"] == 4.2
     assert "Debian 13" in c.product_catalogs["vps"][0]["osChoices"]
     assert not any("/order/cart/" in path for _, path, _ in calls)
+    assert any(path == "/v1/vps/order/rule/datacenter/aggregated" for _, path, _ in calls)
+    assert not any(path == "/v1/vps/order/rule/datacenter" for _, path, _ in calls)
     assert len(c.product_catalogs["baremetalServers"]) == 1
     assert c.product_catalogs["baremetalServers"][0]["range"] == "Scale"
     assert c.product_catalogs["baremetalServers"][0]["status"] == "in_stock"
