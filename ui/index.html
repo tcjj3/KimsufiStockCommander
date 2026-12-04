@@ -50,12 +50,12 @@
           <option value="unavailable">当前缺货</option>
         </select>
       </label>
-      <label>可下单性
+      <label>订单配置
         <select id="orderabilityFilter">
           <option value="all">全部</option>
-          <option value="orderable">当前可下单配置</option>
-          <option value="availability_only">Availability-only 幽灵配置</option>
-          <option value="unknown">尚未确认</option>
+          <option value="orderable">当前订单配置有效</option>
+          <option value="availability_only">仅 Availability / cart 缺失</option>
+          <option value="unknown">配置尚未确认</option>
         </select>
       </label>
       <label>最低配置月价
@@ -372,7 +372,7 @@
     <div class="panel-head">
       <div>
         <h2>Eco 服务器监控 / 抢购目标</h2>
-        <span class="hint">目录决定“现在能不能买”，不限制监控和预设。已保存但暂时退出目录的目标会保留在表格末尾。</span>
+        <span class="hint">当前目录、订单配置与 OVH raw availability 共同决定“当前库存”；目录外目标仍可监控和预设，但 raw availability 只作诊断。</span>
       </div>
       <button id="openManualEcoTarget" type="button" data-admin-action="预设目录外 Eco 目标">预设 / 添加 Eco 目标</button>
     </div>
@@ -387,7 +387,7 @@
           <th>付款策略</th>
           <th>配置周期价估算</th>
           <th>当前库存</th>
-          <th>可下单性</th>
+          <th>订单配置</th>
           <th>策略命中</th>
           <th>Watch Index</th>
           <th>监控</th>
