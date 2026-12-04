@@ -5504,6 +5504,29 @@ class Commander:
             self.log_event("DC_CHANGE", target_id, ",".join(available_dcs), note=f"from={','.join(old_dcs)}")
 
         if state == "available" and chosen_dc:
+            # A saved target may outlive the product/configuration in OVH's
+            # current Eco catalog. Availability is a different API surface and
+            # can keep returning rows for retired/withdrawn configurations.
+            # Continue monitoring those legacy targets, but do not turn raw
+            # availability into an unattended purchase unless the exact target
+            # still exists in the current order catalog.
+            catalog_present = any(str(row.get("id", "")) == target_id for row in self.catalog)
+            if not catalog_present:
+                with self.state_lock:
+                    tt = self.targets.get(target_id)
+                    if tt:
+                        tt["catalogPresent"] = False
+                        tt["catalogMissingAt"] = tt.get("catalogMissingAt") or now_iso()
+                        if not tt.get("review"):
+                            tt["lastOrderResult"] = "catalog_missing"
+                        atomic_write_json(self.targets_path, self.targets)
+                return
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt and tt.get("catalogPresent") is not True:
+                    tt["catalogPresent"] = True
+                    tt["catalogMissingAt"] = ""
+                    atomic_write_json(self.targets_path, self.targets)
             self.maybe_order(target_id, chosen_dc)
 
     def auth_ready(self) -> tuple[bool, list[str]]:
@@ -6152,6 +6175,31 @@ class Commander:
             # explicit OVH not-available error. No completed order was confirmed.
             active.unlink(missing_ok=True)
             self.log_event("ORDER_MISS", target_id, datacenter, "Clean stock race lost; safe to retry.")
+            return
+
+        # Upstream prints "> cart assigned" only after all unauthenticated
+        # catalog/cart construction has succeeded and the cart is attached to
+        # the OVH account. If the process failed before that line, checkout was
+        # never reached: this is a deterministic pre-checkout failure, not an
+        # ambiguous financial state. Do not poison the target with REVIEW.
+        cart_assigned = bool(re.search(r"(?im)^\s*>\s*cart assigned\s*$", text))
+        if not cart_assigned:
+            active.unlink(missing_ok=True)
+            reason = (
+                "Order stopped before cart assignment; checkout was never reached. "
+                f"ExitCode={r.code}. {text[-3000:]}"
+            )
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["lastOrderAt"] = stamp
+                    tt["lastOrderResult"] = "precheckout_error"
+                    tt["lastError"] = reason[-4000:]
+                    # A deterministic configuration/catalog failure should not
+                    # be retried every poll. Monitoring remains enabled.
+                    tt["autoOrder"] = False
+                    atomic_write_json(self.targets_path, self.targets)
+            self.log_error(f"order precheckout {target_id}: {reason[-1500:]}")
             return
 
         self._enter_review(
