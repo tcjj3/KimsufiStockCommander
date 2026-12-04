@@ -790,7 +790,7 @@ function openBaremetalTarget(rowId){
   const row=(state.data?.productCatalogs?.baremetalServers||[]).find(x=>x.id===rowId); if(!row)return;
   const t=state.data?.targets?.[rowId]||{};
   $('#baremetalTargetId').value=rowId; $('#baremetalTargetPlanLabel').value=`${row.name||row.planCode} · ${row.planCode}`;
-  $('#baremetalTargetConfig').value=`${row.memory||'默认内存'} · ${row.storage||row.systemStorage||'默认存储'}`;
+  $('#baremetalTargetConfig').value=`${row.memory||'默认内存'} · ${row.storage||row.systemStorage||'默认存储'} · ${(row.datacenters||[]).map(x=>String(x).toUpperCase()).join(', ')||'当前无现货位置'}`;
   const os=[...(row.osChoices||[])]; if(t.dedicatedOs&&!os.includes(t.dedicatedOs))os.unshift(t.dedicatedOs);
   $('#baremetalTargetOs').innerHTML=os.length?os.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join(''):'<option value="">OS 目录尚未解析</option>';
   if(t.dedicatedOs)$('#baremetalTargetOs').value=t.dedicatedOs;
@@ -803,6 +803,7 @@ function openVpsTarget(planCode){
   const row=(state.data?.productCatalogs?.vps||[]).find(x=>x.planCode===planCode); if(!row)return;
   const id='vps|'+planCode, t=state.data?.targets?.[id]||{};
   $('#vpsTargetPlan').value=planCode; $('#vpsTargetPlanLabel').value=`${row.name||planCode} · ${planCode}`;
+  $('#vpsTargetConfig').value=`OS ${(row.osChoices||[]).length} 种 · Catalog DC ${(row.catalogDatacenters||[]).length} · ${(row.datacenters||[]).map(x=>String(x).toUpperCase()).join(', ')||'当前无现货位置'}`;
   const os=[...(row.osChoices||[])]; if(t.vpsOs&&!os.includes(t.vpsOs))os.unshift(t.vpsOs);
   $('#vpsTargetOs').innerHTML=os.length?os.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join(''):'<option value="">OS 目录尚未解析</option>';
   if(t.vpsOs)$('#vpsTargetOs').value=t.vpsOs;
