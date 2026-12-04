@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Kimsufi Stock Commander v0.24.0-dev
+Kimsufi Stock Commander v0.25.1-dev
 Windows-first local web dashboard for TheoBrigitte/kimsufi-notifier.
 
 Design goals:
