@@ -611,7 +611,7 @@ function renderTable(){
       <td>${billingPreviewHtml(r,t)}</td>
       <td>${currentStockHtml(r)}</td>
       <td>${orderabilityHtml(r)}</td>
-      <td class="decision ${eligible?'yes':'no'}">${eligible?'✓ '+d.dc.toUpperCase():'○ '+esc(!canOrder?'availability-only，不参与自动下单':(!priceOk?(priceKnown?'超出配置月价上限':'配置月价未知'):d.reason))}</td>
+      <td class="decision ${eligible?'yes':'no'}">${eligible?'✓ '+d.dc.toUpperCase():'○ '+esc(!canOrder?(ord.status==='availability_only'?'availability-only，不参与自动下单':'订单配置待确认'):(!priceOk?(priceKnown?'超出配置月价上限':'配置月价未知'):d.reason))}</td>
       <td>${(()=>{const p=predictionFor(r.id);return p?`<span class="watch-pill band-${esc(p.band)}">${Number(p.watchIndex).toFixed(1)}</span><div class="muted">置信 ${Number(p.confidence).toFixed(0)}%</div>`:'—'})()}</td>
       <td><span class="admin-input-wrap" data-admin-action="修改监控状态"><input type="checkbox" class="watch admin-control" data-id="${esc(r.id)}" ${t?.watch?'checked':''}><i class="admin-mini-shield">🛡</i></span></td>
       <td><span class="admin-input-wrap" data-admin-action="修改自动下单目标"><input type="checkbox" class="auto admin-control" data-id="${esc(r.id)}" ${t?.autoOrder?'checked':''} ${(review||!canOrder)?'disabled':''}><i class="admin-mini-shield">🛡</i></span></td>
