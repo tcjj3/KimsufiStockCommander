@@ -196,6 +196,7 @@ button[data-admin-action]::after,.arm-switch[data-admin-action]::after{
 .auth-read-role .admin-mini-shield{color:var(--warn);opacity:1}
 .auth-admin-role .admin-mini-shield{color:var(--good);opacity:.75}
 .product-table-scroll{max-height:560px}
+.product-table{min-width:2200px}
 .product-table td{vertical-align:top}
 #productCatalogSummary{margin:10px 0 12px}
-@media(max-width:800px){.product-table{min-width:920px}}
+@media(max-width:800px){.product-table{min-width:2200px}}
