@@ -1353,6 +1353,8 @@ async function refreshState(rebuild=true,forceSettings=false){
   try{return await task}finally{if(state.ui.stateRefresh===task)state.ui.stateRefresh=null}
 }
 
+$('#openManualEcoTarget').addEventListener('click',openManualEcoTarget);
+$('#saveManualEcoTarget').addEventListener('click',saveManualEcoTarget);
 $('#saveBaremetalTarget').addEventListener('click',async()=>{try{
   const id=$('#baremetalTargetId').value,row=(state.data?.productCatalogs?.baremetalServers||[]).find(x=>x.id===id);
   const payload={productFamily:'baremetalServers',catalogId:id,name:row?.name||row?.planCode||id,dedicatedOs:$('#baremetalTargetOs').value,
