@@ -506,10 +506,61 @@ function filteredRows(){
   });
 }
 
+function orphanTargetRows(){
+  if(!state.data)return [];
+  const ids=new Set((state.data.catalog||[]).map(x=>String(x.id||'')));
+  for(const family of ['vps','baremetalServers']){
+    for(const row of (state.data.productCatalogs?.[family]||[]))ids.add(String(row.id||''));
+  }
+  return Object.entries(mergedTargets())
+    .filter(([id])=>!ids.has(String(id)))
+    .sort((a,b)=>{
+      const ar=a[1]?.review?0:1, br=b[1]?.review?0:1;
+      if(ar!==br)return ar-br;
+      return String(a[1]?.name||a[0]).localeCompare(String(b[1]?.name||b[0]));
+    });
+}
+
+function renderOrphanTargetRows(){
+  const rows=orphanTargetRows();
+  return rows.map(([id,t])=>{
+    const dcs=(t.lastDatacenters||[]).map(x=>String(x).toUpperCase());
+    const available=t.lastState==='available'&&dcs.length>0;
+    const review=!!t.review;
+    const family=t.productFamily||'eco';
+    const familyName=productFamilyLabels[family]||categoryLabels[t.category||'kimsufi']||family;
+    const payment=t.inheritPrice!==false
+      ? `继承 ${esc(state.data.settings.orderDefaults.priceDuration)}/${esc(state.data.settings.orderDefaults.priceMode)}`
+      : `${esc(t.priceDuration||'—')}/${esc(t.priceMode||'—')}`;
+    const p=predictionFor(id);
+    const result=review?'REVIEW':(t.lastOrderResult||t.lastState||'目录外目标');
+    const reason=review?String(t.reviewReason||'REVIEW').replace(/\s+/g,' ').slice(0,180):'';
+    return `<tr class="orphan-target-row">
+      <td><strong>${esc(t.name||t.planCode||id)}</strong><div class="mono muted">${esc(familyName)} · ${esc(t.planCode||'')}</div><div class="decision review">⚠ 当前产品目录已无此目标</div></td>
+      <td>${esc(t.memory||'—')}</td>
+      <td>${esc(t.storage||'—')}</td>
+      <td><span class="muted">目录外目标</span></td>
+      <td>${payment}</td>
+      <td><span class="muted">当前目录无法重新计算</span></td>
+      <td>${available?`<span class="stock yes">● ${esc(dcs.join(', '))}</span>`:'<span class="stock no">○ '+esc(t.lastState||'unknown')+'</span>'}<div class="ghost-note">来自保存目标的独立 availability 轮询</div></td>
+      <td><span class="orderability ghost">⚠ 目录缺失</span><div class="muted">availability ≠ 当前可购买</div></td>
+      <td class="decision no">○ 自动下单暂停<div class="muted">目标回到当前目录后才允许自动购买</div></td>
+      <td>${p?`<span class="watch-pill band-${esc(p.band)}">${Number(p.watchIndex).toFixed(1)}</span>`:'—'}</td>
+      <td>${t.watch?'✓':'—'}</td>
+      <td><span class="muted">${t.autoOrder?'已请求 / 当前暂停':'关闭'}</span></td>
+      <td>${Number(t.orderPriority??50)}</td>
+      <td>${Number(t.desiredQty||1)} / ${Number(t.completedQty||0)}</td>
+      <td>${t.budgetReserveAmount!=null?`${esc(t.budgetCurrency||state.data.budget.currency)} ${Number(t.budgetReserveAmount).toFixed(2)}`:'—'}</td>
+      <td class="decision ${review?'review':''}">${esc(result)}${reason?`<div class="ghost-note">${esc(reason)}</div>`:''}</td>
+      <td><button class="advanced" data-id="${esc(id)}">${review?'审核 / 设置':'设置'}</button> <button class="remove-orphan" data-id="${esc(id)}" ${review?'disabled title="先进入审核 / 设置并清除 REVIEW"':''}>删除旧目标</button></td>
+    </tr>`;
+  }).join('');
+}
+
 function renderTable(){
   if(!state.data)return;
   const rows=filteredRows(), cap=n(state.data.settings.orderDefaults.catalogMonthlyPriceCap,0);
-  $('#serverRows').innerHTML=rows.map(r=>{
+  const catalogRowsHtml=rows.map(r=>{
     const t=targetFor(r), d=strategyDecision(r), cfgMonthly=configurationMonthlyAmount(r), ord=orderabilityFor(r);
     const priceKnown=cfgMonthly!==null;
     const priceOk=!cap||(priceKnown&&cfgMonthly<=cap);
@@ -537,12 +588,15 @@ function renderTable(){
       <td><button class="advanced" data-id="${esc(r.id)}" ${t?'':'disabled'}>设置</button> <button class="diagnose" data-id="${esc(r.id)}">诊断</button></td>
     </tr>`;
   }).join('');
+  const orphanHtml=renderOrphanTargetRows();
+  $('#serverRows').innerHTML=orphanHtml+catalogRowsHtml;
   const targetView=mergedTargets();
   const watched=Object.values(targetView).filter(x=>x.watch).length;
   const autos=Object.values(targetView).filter(x=>x.autoOrder).length;
   const wanted=Object.values(targetView).filter(x=>x.autoOrder).reduce((a,x)=>a+n(x.desiredQty,1),0);
   const b=state.data.budget||{};
-  $('#stats').innerHTML=`<div class="stat">匹配 <strong>${rows.length}</strong> 个配置</div><div class="stat">监控 <strong>${watched}</strong></div><div class="stat">自动下单目标 <strong>${autos}</strong></div><div class="stat">目标总数 <strong>${wanted}</strong> 台</div><div class="stat">预算占用 <strong>${esc(b.currency||'')} ${Number(b.usedReserved||0).toFixed(2)}</strong></div>`;
+  const orphanCount=orphanTargetRows().length;
+  $('#stats').innerHTML=`<div class="stat">匹配 <strong>${rows.length}</strong> 个配置</div>${orphanCount?`<div class="stat">目录外目标 <strong>${orphanCount}</strong></div>`:''}<div class="stat">监控 <strong>${watched}</strong></div><div class="stat">自动下单目标 <strong>${autos}</strong></div><div class="stat">目标总数 <strong>${wanted}</strong> 台</div><div class="stat">预算占用 <strong>${esc(b.currency||'')} ${Number(b.usedReserved||0).toFixed(2)}</strong></div>`;
 
   document.querySelectorAll('.watch').forEach(el=>el.addEventListener('change',()=>toggleTarget(el.dataset.id,'watch',el.checked)));
   document.querySelectorAll('.auto').forEach(el=>el.addEventListener('change',()=>toggleTarget(el.dataset.id,'autoOrder',el.checked)));
@@ -550,7 +604,19 @@ function renderTable(){
   document.querySelectorAll('.priority').forEach(el=>el.addEventListener('change',()=>updatePriority(el.dataset.id,el.value)));
   document.querySelectorAll('.advanced').forEach(el=>el.addEventListener('click',()=>openAdvanced(el.dataset.id)));
   document.querySelectorAll('.diagnose').forEach(el=>el.addEventListener('click',()=>openDiagnostics(el.dataset.id)));
+  document.querySelectorAll('.remove-orphan').forEach(el=>el.addEventListener('click',()=>removeOrphanTarget(el.dataset.id)));
   updateAdminControlMarkers();
+}
+async function removeOrphanTarget(id){
+  const t=targetById(id); if(!t)return;
+  if(t.review){toast('该目标处于 REVIEW；请先点“审核 / 设置”查看原因并清除 REVIEW');return}
+  if(!confirm(`删除目录外监控目标“${t.name||t.planCode||id}”？历史统计不会被删除。`))return;
+  try{
+    await api('/api/target/remove','POST',{id});
+    clearTargetPending(id);
+    await refreshState(true);
+    toast('目录外目标已删除');
+  }catch(e){toast(e.message)}
 }
 async function openDiagnostics(id){
   const row=state.data.catalog.find(x=>x.id===id);
