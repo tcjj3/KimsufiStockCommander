@@ -640,6 +640,7 @@ class CommandResult:
     code: int
     output: str
     args: list[str]
+    timed_out: bool = False
 
 
 class Commander:
@@ -2223,18 +2224,29 @@ class Commander:
             return self._run_demo_cli(args)
         exe = os.path.expandvars(str(self.settings["exe"]))
         full = [exe, *args]
-        with self.cli_semaphore:
-            proc = subprocess.run(
-                full,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
-            )
-        return CommandResult(proc.returncode, proc.stdout or "", full)
+        try:
+            with self.cli_semaphore:
+                proc = subprocess.run(
+                    full,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout,
+                    creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
+                )
+            return CommandResult(proc.returncode, proc.stdout or "", full)
+        except subprocess.TimeoutExpired as e:
+            # TimeoutExpired preserves stdout captured before Python terminated
+            # the child.  Keep that partial transcript: order-state classification
+            # depends on whether upstream had reached "> cart assigned".
+            partial = e.stdout if e.stdout is not None else getattr(e, "output", None)
+            if isinstance(partial, bytes):
+                partial = partial.decode("utf-8", errors="replace")
+            partial = str(partial or "")
+            marker = f"\n> commander timeout after {timeout}s\n"
+            return CommandResult(124, partial + marker, full, timed_out=True)
 
     def probe_cli_capabilities(self, *, force: bool = False) -> dict[str, Any]:
         if not force and isinstance(self.cli_capabilities, dict):
@@ -3051,8 +3063,9 @@ class Commander:
             raise ValueError("planCode is required")
         tid = self._target_key(plan, memory, storage, category)
 
+        row = next((x for x in self.catalog if str(x.get("id", "")) == tid), None)
         configuration_validation: dict[str, Any] | None = None
-        if bool(payload.get("autoOrder")) and category != "kimsufi":
+        if bool(payload.get("autoOrder")) and category != "kimsufi" and row is not None:
             existing = dict(self.targets.get(tid) or {})
             if (
                 str(existing.get("orderConfigurationValidationStatus", "")) == "safe"
@@ -3073,15 +3086,13 @@ class Commander:
                     + reason
                 )
 
-        if bool(payload.get("autoOrder")):
-            row = next((x for x in self.catalog if str(x.get("id", "")) == tid), None)
-            if row is not None:
-                ord_state = self.catalog_row_orderability(row)
-                if ord_state.get("status") == "availability_only":
-                    raise ValueError(
-                        "该配置仅存在于 availability 数据中，当前 OVH cart 不提供对应下单 option，"
-                        "因此不能启用自动下单。"
-                    )
+        if bool(payload.get("autoOrder")) and row is not None:
+            ord_state = self.catalog_row_orderability(row)
+            if ord_state.get("status") == "availability_only":
+                raise ValueError(
+                    "该配置仅存在于 availability 数据中，当前 OVH cart 不提供对应下单 option，"
+                    "因此不能启用自动下单。"
+                )
 
         with self.state_lock:
             t = self.targets.get(tid, {
@@ -3141,8 +3152,17 @@ class Commander:
             self.targets[tid] = t
             atomic_write_json(self.targets_path, self.targets)
 
-        if t.get("autoOrder") and (not self._target_option_satisfied(t, "memory") or not self._target_option_satisfied(t, "storage")):
-            self.resolve_order_options(tid)
+        if t.get("autoOrder"):
+            if row is None:
+                with self.state_lock:
+                    tt = self.targets.get(tid)
+                    if tt:
+                        tt["catalogPresent"] = False
+                        tt["catalogMissingAt"] = tt.get("catalogMissingAt") or now_iso()
+                        tt["lastOrderResult"] = "armed_waiting_catalog"
+                        atomic_write_json(self.targets_path, self.targets)
+            elif not self._target_option_satisfied(t, "memory") or not self._target_option_satisfied(t, "storage"):
+                self.resolve_order_options(tid)
         self.force_poll_event.set()
         self.invalidate_snapshot()
         return dict(self.targets[tid])
@@ -5612,17 +5632,32 @@ class Commander:
             return
 
         if not self._target_configuration_preflight_current(t):
-            note = "non-Kimsufi required-configuration preflight is missing or stale"
-            with self.state_lock:
-                tt = self.targets.get(target_id)
-                if tt:
-                    tt["lastOrderResult"] = "configuration_preflight_blocked"
-                    tt["orderConfigurationValidationStatus"] = (
-                        "stale" if tt.get("orderConfigurationValidationStatus") else "missing"
-                    )
-                    tt["orderConfigurationValidationReason"] = note
-                    atomic_write_json(self.targets_path, self.targets)
-            return
+            # Targets may be armed before a future campaign/configuration appears
+            # in the current catalog.  Once it returns, perform the required
+            # non-Kimsufi configuration preflight at the actual order boundary.
+            category = normalize_category_key(t.get("category")) or "kimsufi"
+            if category != "kimsufi":
+                try:
+                    validation = self.preflight_order_configurations(str(t.get("planCode", "")))
+                except Exception as e:
+                    validation = {"safe": False, "status": "error", "reason": str(e), "context": ""}
+                with self.state_lock:
+                    tt = self.targets.get(target_id)
+                    if tt:
+                        tt["orderConfigurationValidationStatus"] = str(validation.get("status", ""))
+                        tt["orderConfigurationValidationReason"] = str(validation.get("reason", ""))
+                        tt["orderConfigurationValidationContext"] = str(validation.get("context", ""))
+                        tt["orderConfigurationManualRequired"] = dict(validation.get("manualConfigurations", {}) or {})
+                        tt["orderConfigurationValidationAt"] = now_iso()
+                        if not bool(validation.get("safe")):
+                            tt["lastOrderResult"] = "configuration_preflight_blocked"
+                        atomic_write_json(self.targets_path, self.targets)
+                if not bool(validation.get("safe")):
+                    return
+                with self.state_lock:
+                    t = dict(self.targets.get(target_id) or {})
+            else:
+                return
 
         # Cheap early checks before taking the checkout mutex.
         if int(t.get("completedQty", 0)) >= int(t.get("desiredQty", 1)):
