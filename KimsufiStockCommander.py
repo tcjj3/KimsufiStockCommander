@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
-APP_VERSION = "0.24.0-dev"
+APP_VERSION = "0.25.1-dev"
 CATALOG_OPTION_CACHE_SCHEMA = 2
 DEFAULT_PORT = 8765
 PYTHON_BITS = struct.calcsize("P") * 8
@@ -115,6 +115,33 @@ def normalize_categories(values: Any, legacy: Any = "kimsufi") -> list[str]:
 def _availability_token_orderable(value: Any) -> bool:
     token = str(value or "").strip()
     return bool(token) and token.lower() not in {"unavailable", "unknown", "comingsoon", "coming_soon", "none", "null"}
+
+
+def _availability_token_immediate(value: Any) -> bool:
+    """True only for the immediate-stock 1H availability family."""
+    return bool(re.match(r"(?i)^1H(?:-|$)", str(value or "").strip()))
+
+
+def classify_availability_config(cfg: dict[str, Any] | None) -> str:
+    """Summarize raw OVH availability without inventing a binary stock answer."""
+    if not cfg:
+        return "missing"
+    if list(cfg.get("inStockDatacenters", []) or []):
+        return "immediate"
+    if list(cfg.get("orderableDatacenters", []) or []):
+        return "delayed"
+    tokens = {
+        str(x.get("availability") or "").strip().lower()
+        for x in (cfg.get("datacenters", []) or [])
+        if isinstance(x, dict)
+    }
+    if "unknown" in tokens:
+        return "unknown"
+    if "comingsoon" in tokens or "coming_soon" in tokens:
+        return "coming_soon"
+    if tokens and tokens <= {"unavailable"}:
+        return "unavailable"
+    return "unknown"
 
 
 def normalize_vps_datacenter_rules(raw: Any) -> dict[str, Any]:
@@ -302,7 +329,7 @@ def normalize_baremetal_availability(raw: Any, *, plan_code: str = "") -> list[d
             dcs.append({"code": code, "availability": status})
             if _availability_token_orderable(status):
                 orderable.append(code)
-                if re.match(r"(?i)^1H(?:-|$)", status):
+                if _availability_token_immediate(status):
                     in_stock.append(code)
         result.append({
             "fqn": fqn or "|".join((plan, memory, storage, system_storage)),
@@ -315,6 +342,21 @@ def normalize_baremetal_availability(raw: Any, *, plan_code: str = "") -> list[d
             "inStockDatacenters": list(dict.fromkeys(in_stock)),
         })
     return result
+
+
+def find_eco_availability_config(
+    raw: Any, *, plan_code: str, memory: str = "", storage: str = ""
+) -> dict[str, Any] | None:
+    """Return the exact Eco configuration from OVH's raw availability feed."""
+    target_memory = str(memory or "")
+    target_storage = str(storage or "")
+    for cfg in normalize_baremetal_availability(raw, plan_code=plan_code):
+        if (
+            str(cfg.get("memory", "")) == target_memory
+            and str(cfg.get("storage", "")) == target_storage
+        ):
+            return cfg
+    return None
 
 
 
@@ -2700,6 +2742,58 @@ class Commander:
                     }
                     rows.append(row)
 
+            # The upstream CLI collapses every non-"unavailable" token (including
+            # "unknown") into "available".  Keep it only for variant discovery;
+            # overwrite stock semantics from OVH's raw availability feed.
+            raw_by_plan: dict[str, Any] = {}
+            raw_errors: dict[str, str] = {}
+            plan_codes = list(dict.fromkeys(str(p.get("planCode", "")) for p in plans if p.get("planCode")))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {
+                    pool.submit(
+                        self._ovh_public_json,
+                        "GET",
+                        "/dedicated/server/datacenter/availabilities",
+                        query={"planCode": plan_code},
+                    ): plan_code
+                    for plan_code in plan_codes
+                }
+                for fut in as_completed(futures):
+                    plan_code = futures[fut]
+                    try:
+                        raw_by_plan[plan_code] = fut.result()
+                    except Exception as e:
+                        raw_errors[plan_code] = str(e)
+                        self.log_error(f"raw availability {plan_code}: {e}")
+
+            for row in rows:
+                plan_code = str(row.get("planCode", ""))
+                row["availabilitySemanticsVersion"] = 2
+                if plan_code in raw_errors:
+                    row["rawAvailability"] = []
+                    row["rawStockDatacenters"] = []
+                    row["rawOrderableDatacenters"] = []
+                    row["rawAvailabilityClass"] = "error"
+                    row["rawAvailabilityError"] = raw_errors[plan_code]
+                    row["status"] = "unknown"
+                    row["datacenters"] = []
+                    continue
+                cfg = find_eco_availability_config(
+                    raw_by_plan.get(plan_code, []),
+                    plan_code=plan_code,
+                    memory=str(row.get("memory", "")),
+                    storage=str(row.get("storage", "")),
+                )
+                row["rawAvailability"] = list((cfg or {}).get("datacenters", []) or [])
+                row["rawStockDatacenters"] = list((cfg or {}).get("inStockDatacenters", []) or [])
+                row["rawOrderableDatacenters"] = list((cfg or {}).get("orderableDatacenters", []) or [])
+                row["rawAvailabilityClass"] = classify_availability_config(cfg)
+                row["rawAvailabilityError"] = ""
+                # datacenters/status now mean immediate raw stock only.  Cart
+                # representability is applied separately by orderability.
+                row["datacenters"] = list(row["rawStockDatacenters"])
+                row["status"] = "available" if row["datacenters"] else "unavailable"
+
             with self.state_lock:
                 self.catalog = rows
                 self.catalog_updated_at = now_iso()
@@ -5075,6 +5169,19 @@ class Commander:
 
 
 
+    def _eco_current_config(self, target: dict[str, Any]) -> dict[str, Any] | None:
+        plan = str(target.get("planCode", ""))
+        raw = self._ovh_public_json(
+            "GET", "/dedicated/server/datacenter/availabilities",
+            query={"planCode": plan},
+        )
+        return find_eco_availability_config(
+            raw,
+            plan_code=plan,
+            memory=str(target.get("memory", "")),
+            storage=str(target.get("storage", "")),
+        )
+
     def _baremetal_current_config(self, target: dict[str, Any]) -> dict[str, Any] | None:
         plan = str(target.get("planCode", ""))
         try:
@@ -5470,16 +5577,11 @@ class Commander:
         if product_family == "baremetalServers":
             self._poll_baremetal_target(target_id, t)
             return
-        r = self.run_cli(self.check_command(t["planCode"], t.get("memory"), t.get("storage")))
-        parsed = parse_check_output(r.output)
-        if not parsed and re.search(r"(?i)\bis not available in\b", r.output or ""):
-            parsed = [{
-                "planCode": t["planCode"], "memory": t.get("memory", ""), "storage": t.get("storage", ""),
-                "status": "unavailable", "datacenters": [],
-            }]
-        if not parsed:
+        try:
+            cfg = self._eco_current_config(t)
+        except Exception as e:
+            error_text = str(e)
             should_notify_error = False
-            error_text = r.output[-2000:] or f"exit={r.code}; no parseable availability"
             with self.state_lock:
                 tt = self.targets.get(target_id)
                 if tt:
@@ -5487,23 +5589,56 @@ class Commander:
                     tt["lastState"] = "error"
                     tt["lastCheckAt"] = now_iso()
                     tt["lastError"] = error_text
+                    tt["rawAvailabilityClass"] = "error"
                     atomic_write_json(self.targets_path, self.targets)
-            self.log_error(f"poll {target_id}: code={r.code} {r.output[-1000:]}")
+            self.log_error(f"raw availability poll {target_id}: {error_text}")
             if should_notify_error:
                 self.log_event("POLL_ERROR", target_id, note=error_text[:600])
             return
 
-        # Exact check normally returns one row. Merge if the CLI returns more.
-        available_dcs: list[str] = []
-        state = "unavailable"
-        for row in parsed:
-            if row.get("status") == "available":
-                state = "available"
-                for dc in row.get("datacenters", []):
-                    if dc not in available_dcs:
-                        available_dcs.append(dc)
+        raw_dcs = list((cfg or {}).get("datacenters", []) or [])
+        raw_stock_dcs = list((cfg or {}).get("inStockDatacenters", []) or [])
+        raw_orderable_dcs = list((cfg or {}).get("orderableDatacenters", []) or [])
+        raw_class = classify_availability_config(cfg)
 
-        chosen_dc, reason = self.choose_datacenter(available_dcs)
+        row = next((x for x in self.catalog if str(x.get("id", "")) == target_id), None)
+        catalog_present = row is not None
+        if row is not None:
+            ord_state = self.catalog_row_orderability(row)
+            # A real 1H stock event is worth one forced metadata refresh if the
+            # cart/configuration classification is only unknown because caches
+            # are cold.  Do not poll these expensive endpoints when there is no
+            # immediate stock.
+            if raw_stock_dcs and ord_state.get("status") == "unknown":
+                try:
+                    self.public_pricing(str(t.get("planCode", "")), force=True)
+                    self.catalog_option_metadata(str(t.get("planCode", "")), force=True)
+                    ord_state = self.catalog_row_orderability(row)
+                except Exception:
+                    pass
+        else:
+            ord_state = {
+                "status": "catalog_missing", "orderable": False,
+                "reason": "exact_target_not_in_current_catalog",
+            }
+
+        orderable = ord_state.get("status") == "orderable"
+        effective_dcs = list(raw_stock_dcs) if catalog_present and orderable else []
+        state = "available" if effective_dcs else "unavailable"
+        chosen_dc, reason = self.choose_datacenter(effective_dcs)
+        if not catalog_present:
+            reason = "catalog_missing"
+        elif ord_state.get("status") == "availability_only":
+            reason = "availability_only"
+        elif ord_state.get("status") == "unknown" and raw_stock_dcs:
+            reason = "orderability_unknown"
+        elif raw_class == "unknown":
+            reason = "raw_unknown"
+        elif raw_class == "coming_soon":
+            reason = "coming_soon"
+        elif raw_class == "delayed":
+            reason = "delayed_only"
+
         with self.state_lock:
             tt = self.targets.get(target_id)
             if not tt:
@@ -5511,42 +5646,39 @@ class Commander:
             old_state = tt.get("lastState")
             old_dcs = list(tt.get("lastDatacenters", []))
             tt["lastState"] = state
-            tt["lastDatacenters"] = available_dcs
+            tt["lastDatacenters"] = effective_dcs
+            tt["rawAvailability"] = raw_dcs
+            tt["rawStockDatacenters"] = raw_stock_dcs
+            tt["rawOrderableDatacenters"] = raw_orderable_dcs
+            tt["rawAvailabilityClass"] = raw_class
+            tt["availabilitySemanticsVersion"] = 2
+            tt["catalogPresent"] = catalog_present
+            if catalog_present:
+                tt["catalogMissingAt"] = ""
+            else:
+                tt["catalogMissingAt"] = tt.get("catalogMissingAt") or now_iso()
+            tt["orderabilityValidation"] = str(ord_state.get("status", "unknown"))
+            tt["orderabilityValidationReason"] = str(ord_state.get("reason", ""))
             tt["eligibleDatacenter"] = chosen_dc
             tt["dcDecision"] = reason
             tt["lastCheckAt"] = now_iso()
             tt["lastError"] = ""
+            if not tt.get("review"):
+                if not catalog_present:
+                    tt["lastOrderResult"] = "catalog_missing"
+                elif ord_state.get("status") == "availability_only":
+                    tt["lastOrderResult"] = "availability_only"
             atomic_write_json(self.targets_path, self.targets)
 
+        # Stock history now records only effective, immediately orderable stock.
+        # Raw unknown/comingSoon/delayed changes remain diagnostic fields and do
+        # not create fake restock windows or DC_CHANGE events.
         if old_state != state:
-            self.log_event("AVAILABLE" if state == "available" else "SOLD_OUT", target_id, ",".join(available_dcs))
-        elif old_dcs != available_dcs:
-            self.log_event("DC_CHANGE", target_id, ",".join(available_dcs), note=f"from={','.join(old_dcs)}")
+            self.log_event("AVAILABLE" if state == "available" else "SOLD_OUT", target_id, ",".join(effective_dcs))
+        elif old_dcs != effective_dcs:
+            self.log_event("DC_CHANGE", target_id, ",".join(effective_dcs), note=f"from={','.join(old_dcs)}")
 
         if state == "available" and chosen_dc:
-            # A saved target may outlive the product/configuration in OVH's
-            # current Eco catalog. Availability is a different API surface and
-            # can keep returning rows for retired/withdrawn configurations.
-            # Continue monitoring those legacy targets, but do not turn raw
-            # availability into an unattended purchase unless the exact target
-            # still exists in the current order catalog.
-            catalog_present = any(str(row.get("id", "")) == target_id for row in self.catalog)
-            if not catalog_present:
-                with self.state_lock:
-                    tt = self.targets.get(target_id)
-                    if tt:
-                        tt["catalogPresent"] = False
-                        tt["catalogMissingAt"] = tt.get("catalogMissingAt") or now_iso()
-                        if not tt.get("review"):
-                            tt["lastOrderResult"] = "catalog_missing"
-                        atomic_write_json(self.targets_path, self.targets)
-                return
-            with self.state_lock:
-                tt = self.targets.get(target_id)
-                if tt and tt.get("catalogPresent") is not True:
-                    tt["catalogPresent"] = True
-                    tt["catalogMissingAt"] = ""
-                    atomic_write_json(self.targets_path, self.targets)
             self.maybe_order(target_id, chosen_dc)
 
     def auth_ready(self) -> tuple[bool, list[str]]:
@@ -5664,17 +5796,26 @@ class Commander:
             return
 
         row = next((x for x in self.catalog if str(x.get("id", "")) == target_id), None)
-        if row is not None:
-            ord_state = self.catalog_row_orderability(row)
-            if ord_state.get("status") == "availability_only":
-                with self.state_lock:
-                    tt = self.targets.get(target_id)
-                    if tt:
-                        tt["lastOrderResult"] = "availability_only"
-                        tt["orderabilityValidation"] = "blocked"
-                        tt["orderabilityValidationReason"] = str(ord_state.get("reason", "availability_only"))
-                        atomic_write_json(self.targets_path, self.targets)
-                return
+        if row is None:
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["catalogPresent"] = False
+                    tt["catalogMissingAt"] = tt.get("catalogMissingAt") or now_iso()
+                    tt["lastOrderResult"] = "catalog_missing"
+                    atomic_write_json(self.targets_path, self.targets)
+            return
+
+        ord_state = self.catalog_row_orderability(row)
+        if ord_state.get("status") == "availability_only":
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["lastOrderResult"] = "availability_only"
+                    tt["orderabilityValidation"] = "blocked"
+                    tt["orderabilityValidationReason"] = str(ord_state.get("reason", "availability_only"))
+                    atomic_write_json(self.targets_path, self.targets)
+            return
 
         # Only one checkout decision can run inside this process.  Crucially, the
         # OSError handler below covers ONLY lock acquisition, never checkout or
@@ -6222,6 +6363,32 @@ class Commander:
             # explicit OVH not-available error. No completed order was confirmed.
             active.unlink(missing_ok=True)
             self.log_event("ORDER_MISS", target_id, datacenter, "Clean stock race lost; safe to retry.")
+            return
+
+        # Observed live on retired Eco plans: checkout can return an explicit
+        # HTTP 400 saying the plan is not present in the current ecoProd catalog,
+        # even after the cart was assigned.  This is a deterministic rejection,
+        # not a financial ambiguity, so it must not create REVIEW.
+        catalog_rejected = bool(re.search(
+            r"(?i)\bplan\s+'[^']+'\s+was\s+not\s+found\s+in\s+the\s+catalog\b",
+            text,
+        ))
+        if catalog_rejected:
+            active.unlink(missing_ok=True)
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["lastOrderAt"] = stamp
+                    tt["lastOrderResult"] = "catalog_rejected"
+                    tt["lastError"] = text[-4000:]
+                    tt["catalogPresent"] = False
+                    tt["catalogMissingAt"] = tt.get("catalogMissingAt") or stamp
+                    tt["autoOrder"] = False
+                    atomic_write_json(self.targets_path, self.targets)
+            self.log_event(
+                "ORDER_CATALOG_REJECTED", target_id, datacenter,
+                "OVH checkout explicitly rejected a plan missing from the current ecoProd catalog.",
+            )
             return
 
         # Upstream prints "> cart assigned" only after all unauthenticated
