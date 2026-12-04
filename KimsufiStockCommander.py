@@ -6144,9 +6144,21 @@ class Commander:
         try:
             r = self.run_cli(args, timeout=180)
         except Exception:
-            reason = f"Checkout process exception:\n{traceback.format_exc()}"
-            self._enter_review(target_id, reason)
-            # Keep active marker. clear_review() removes both persistent stops.
+            # Exceptions raised before run_cli returns mean Commander never
+            # received evidence that upstream crossed the account/cart boundary.
+            # Treat them as deterministic pre-checkout failures instead of
+            # manufacturing a financial REVIEW.
+            reason = f"Order process failed before a classified CLI result:\n{traceback.format_exc()}"
+            active.unlink(missing_ok=True)
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["lastOrderAt"] = stamp
+                    tt["lastOrderResult"] = "precheckout_process_error"
+                    tt["lastError"] = reason[-4000:]
+                    tt["autoOrder"] = False
+                    atomic_write_json(self.targets_path, self.targets)
+            self.log_error(f"order process error {target_id}: {reason[-1500:]}")
             return
 
         text = r.output or ""
