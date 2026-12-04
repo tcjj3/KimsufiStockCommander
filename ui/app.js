@@ -811,6 +811,30 @@ function openVpsTarget(planCode){
   $('#vpsTargetDialog').showModal();
 }
 
+function openManualEcoTarget(){
+  $('#manualEcoCategory').value='kimsufi'; $('#manualEcoPlan').value=''; $('#manualEcoName').value='';
+  $('#manualEcoMemory').value=''; $('#manualEcoStorage').value=''; $('#manualEcoOrderMemory').value=''; $('#manualEcoOrderStorage').value='';
+  $('#manualEcoQty').value='1'; $('#manualEcoPriority').value='50'; $('#manualEcoWatch').checked=true; $('#manualEcoAuto').checked=false;
+  $('#manualEcoTargetDialog').showModal();
+}
+async function saveManualEcoTarget(){
+  const plan=$('#manualEcoPlan').value.trim(), memory=$('#manualEcoMemory').value.trim(), storage=$('#manualEcoStorage').value.trim();
+  if(!plan){toast('Plan Code 不能为空');return}
+  const autoOrder=$('#manualEcoAuto').checked;
+  if(autoOrder&&(!memory||!storage)){toast('预设自动下单需要填写精确 Memory 与 Storage 配置；只监控时可以留空。');return}
+  const payload={
+    productFamily:'eco',category:$('#manualEcoCategory').value,planCode:plan,name:$('#manualEcoName').value.trim()||plan,
+    memory,storage,orderMemoryOption:$('#manualEcoOrderMemory').value.trim(),orderStorageOption:$('#manualEcoOrderStorage').value.trim(),
+    watch:$('#manualEcoWatch').checked||autoOrder,autoOrder,desiredQty:Math.max(1,Math.min(50,Math.floor(n($('#manualEcoQty').value,1)))),
+    orderPriority:Math.max(0,Math.min(100,Math.floor(n($('#manualEcoPriority').value,50))))
+  };
+  try{
+    const result=await api('/api/target','POST',payload,180000);
+    if(result?.target)state.data.targets[result.target.id]=result.target;
+    $('#manualEcoTargetDialog').close(); await refreshState(true);
+    toast(autoOrder?'目录外目标已预设并武装；等待目录恢复':'监控目标已预设');
+  }catch(e){toast(e.message)}
+}
 function renderStatus(){
   const d=state.data;
   if(!d?.runtime||!d?.settings)return;
