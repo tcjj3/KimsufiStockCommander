@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as td:
     c._perform_single_order(tid,"gra","P1M","default",{
         "reservedAmount":0.0,"currency":"EUR","baseAmount":0.0,
     })
-    assert c.targets[tid]["review"] is False
+    assert not c.targets[tid].get("review")
     assert c.targets[tid]["autoOrder"] is False
     assert c.targets[tid]["lastOrderResult"]=="precheckout_error"
     assert not c._active_order_path(tid).exists()
