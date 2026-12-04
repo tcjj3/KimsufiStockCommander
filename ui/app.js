@@ -476,8 +476,8 @@ function updatePaymentScanButton(){
   btn.textContent=ready?'扫描 OVH 付款组合 + 配置价格':'等待服务器目录…';
 }
 
-function strategyDecision(row){
-  const st=state.data.settings.dcStrategy, av=effectiveStockDatacenters(row);
+function datacenterStrategyDecision(datacenters){
+  const st=state.data.settings.dcStrategy, av=(datacenters||[]).map(x=>String(x).toLowerCase());
   const selected=(st.selected||[]).map(x=>x.toLowerCase());
   const priority=(st.priority||[]).map(x=>x.toLowerCase());
   const ordered = xs => [...priority.filter(x=>xs.includes(x)),...xs.filter(x=>!priority.includes(x))];
@@ -494,6 +494,9 @@ function strategyDecision(row){
     return {dc:'',reason:'首选无库存'};
   }
   return {dc:'',reason:'策略未命中'};
+}
+function strategyDecision(row){
+  return datacenterStrategyDecision(effectiveStockDatacenters(row));
 }
 
 function buildFilterControls(){
@@ -723,6 +726,126 @@ function productTargetPayload(row,t={}){
   if(family==='baremetalServers')return {productFamily:'baremetalServers',catalogId:row.id,name:row.name||row.planCode,dedicatedOs:t.dedicatedOs||'',allowDelayedAvailability:!!t.allowDelayedAvailability,watch:!!t.watch,autoOrder:!!t.autoOrder,desiredQty:t.desiredQty||1,orderPriority:t.orderPriority??50};
   return null;
 }
+function productPaymentHtml(row,target){
+  if((row.productFamily||'')==='publicCloud')return '—';
+  const d=state.data?.settings?.orderDefaults||{};
+  const duration=target?.inheritPrice===false?(target.priceDuration||'—'):(d.priceDuration||'—');
+  const mode=target?.inheritPrice===false?(target.priceMode||'—'):(d.priceMode||'—');
+  const prefix=target?(target.inheritPrice===false?'':'继承 '):'全局 ';
+  const autoPay=target?Boolean(target.autoPay??d.autoPay):Boolean(d.autoPay);
+  return `${prefix}${esc(duration)}/${esc(mode)}<div class="muted">${autoPay?'AutoPay':'手动支付'}</div>`;
+}
+function productPeriodEstimateHtml(row,target){
+  if((row.productFamily||'')==='publicCloud')return '—';
+  const cfg=effectivePayment(row,target||{});
+  if(target?.resolvedCheckoutEstimateComplete && target.resolvedCheckoutEstimateAmount!==null && target.resolvedCheckoutEstimateAmount!==undefined){
+    const cur=target.resolvedCheckoutEstimateCurrency||target.resolvedPriceCurrency||row.currency||'';
+    const amount=Number(target.resolvedCheckoutEstimateAmount||0);
+    const months=durationMonths(cfg.duration);
+    const monthly=months&&amount>0?`<div class="muted">≈ ${esc(cur)} ${(amount/months).toFixed(2)}/mo</div>`:'';
+    return `<strong>${esc(cur)} ${amount.toFixed(2)}</strong><div class="muted">${esc(cfg.duration||'—')} / ${esc(cfg.mode||'—')}</div>${monthly}`;
+  }
+  if(target?.priceValidation==='blocked'){
+    return `<span class="price-unsupported">周期/配置不可用</span><div class="muted">${esc(target.priceValidationMessage||target.lastOrderResult||'price preflight blocked')}</div>`;
+  }
+  return target
+    ? `<span class="muted">待订单预检</span><div class="muted">${esc(cfg.duration||'—')} / ${esc(cfg.mode||'—')}</div>`
+    : '<span class="muted">未设目标</span>';
+}
+function productAvailableLocations(row){
+  const family=row.productFamily||'';
+  if(family==='publicCloud')return `${row.region||'—'}${row.availabilityZone?` / ${row.availabilityZone}`:''}`;
+  const catalog=(row.catalogDatacenters||[]).map(x=>String(x).toUpperCase());
+  if(catalog.length)return catalog.join(', ');
+  if(family==='vps'){
+    const xs=(row.datacenterRules||[]).map(x=>String(x?.code||x?.rawCode||'').toUpperCase()).filter(Boolean);
+    return [...new Set(xs)].join(', ')||'—';
+  }
+  const xs=(row.availability||[]).map(x=>String(x?.code||x?.datacenter||'').toUpperCase()).filter(Boolean);
+  return [...new Set(xs)].join(', ')||'—';
+}
+function productRawAvailabilitySummary(row){
+  return (row.availability||[]).map(x=>{
+    const dc=String(x?.code||x?.datacenter||'').toUpperCase();
+    const v=String(x?.availability||x?.status||'unknown');
+    return dc?`${dc}=${v}`:v;
+  }).join(', ');
+}
+function productStockHtml(row){
+  const family=row.productFamily||'', status=String(row.status||'unknown');
+  const dcs=(row.datacenters||[]).map(x=>String(x).toUpperCase());
+  const err=row.availabilityError||'';
+  if(family==='vps'){
+    if(status==='available'&&dcs.length)return `<span class="stock yes">● ${esc(dcs.join(', '))}</span>`;
+    if(status==='unavailable')return '<span class="stock no">○ Sold out</span>';
+    return `<span class="stock no">○ Unknown</span>${err?`<div class="ghost-note">${esc(err)}</div>`:''}`;
+  }
+  if(family==='baremetalServers'){
+    if(status==='in_stock'&&dcs.length)return `<span class="stock yes">● ${esc(dcs.join(', '))}</span>`;
+    const raw=productRawAvailabilitySummary(row);
+    if(status==='orderable')return `<span class="stock no">○ 延迟交付</span>${raw?`<div class="ghost-note">${esc(raw)}</div>`:''}`;
+    if(status==='unavailable')return `<span class="stock no">○ Sold out</span>${raw?`<div class="ghost-note">${esc(raw)}</div>`:''}`;
+    return `<span class="stock no">○ Unknown</span>${raw?`<div class="ghost-note">${esc(raw)}</div>`:''}${err?`<div class="ghost-note">${esc(err)}</div>`:''}`;
+  }
+  const loc=`${row.region||''}${row.availabilityZone?`/${row.availabilityZone}`:''}`;
+  const yes=['available','in_stock'].includes(status);
+  return `<span class="stock ${yes?'yes':'no'}">${yes?'●':'○'} ${esc(status||'unknown')}</span>${loc?`<div class="muted">${esc(loc)}</div>`:''}`;
+}
+function productOrderConfigHtml(row,target){
+  const family=row.productFamily||'';
+  if(family==='publicCloud')return '<span class="muted">只读</span>';
+  const choices=row.osChoices||[];
+  if(!choices.length)return '<span class="orderability ghost">⚠ OS 目录缺失</span>';
+  const os=family==='vps'?target?.vpsOs:target?.dedicatedOs;
+  if(!target)return '<span class="orderability unknown">○ 待设置目标</span>';
+  if(!os)return '<span class="orderability ghost">⚠ 待选择 OS</span>';
+  const safe=family==='vps'?target.vpsPreflightStatus==='safe':target.baremetalPreflightStatus==='safe';
+  return safe
+    ? `<span class="orderability yes">✓ 订单配置有效</span><div class="muted">${esc(os)}</div>`
+    : `<span class="orderability unknown">○ 待下单预检</span><div class="muted">${esc(os)}</div>`;
+}
+function productAvailabilityTokenOrderable(value){
+  const s=String(value||'').trim().toLowerCase();
+  return Boolean(s)&&!['unavailable','unknown','comingsoon','coming_soon','none','null'].includes(s);
+}
+function productAvailabilityTokenImmediate(value){
+  return /^1h(?:-|$)/i.test(String(value||'').trim());
+}
+function productEligibleDatacenters(row,target){
+  const family=row.productFamily||'';
+  if(family==='vps'){
+    if(target?.lastCheckAt&&Array.isArray(target.lastDatacenters))return target.lastDatacenters.map(x=>String(x).toLowerCase());
+    return row.status==='available'?(row.datacenters||[]).map(x=>String(x).toLowerCase()):[];
+  }
+  if(family==='baremetalServers'){
+    if(target?.lastCheckAt&&Array.isArray(target.baremetalEligibleDatacenters))return target.baremetalEligibleDatacenters.map(x=>String(x).toLowerCase());
+    const raw=row.availability||[];
+    const allowDelayed=Boolean(target?.allowDelayedAvailability);
+    return raw.filter(x=>allowDelayed
+        ?productAvailabilityTokenOrderable(x?.availability)
+        :productAvailabilityTokenImmediate(x?.availability))
+      .map(x=>String(x?.code||x?.datacenter||'').toLowerCase()).filter(Boolean);
+  }
+  return [];
+}
+function productStrategyHtml(row,target){
+  if((row.productFamily||'')==='publicCloud')return '—';
+  const av=productEligibleDatacenters(row,target);
+  const d=datacenterStrategyDecision(av);
+  if(d.dc)return `<span class="decision yes">✓ ${esc(d.dc.toUpperCase())}</span>`;
+  let reason=d.reason;
+  if(!av.length && row.productFamily==='baremetalServers' && row.status==='orderable' && !target?.allowDelayedAvailability)reason='仅延迟交付';
+  else if(!av.length && row.status==='unknown')reason='库存未知';
+  return `<span class="decision no">○ ${esc(reason)}</span>`;
+}
+function productWatchIndexHtml(targetId){
+  const p=predictionFor(targetId);
+  return p?`<span class="watch-pill band-${esc(p.band)}">${Number(p.watchIndex).toFixed(1)}</span><div class="muted">置信 ${Number(p.confidence).toFixed(0)}%</div>`:'—';
+}
+function productBudgetHtml(target){
+  if(!target||target.budgetReserveAmount===null||target.budgetReserveAmount===undefined)return '—';
+  return `${esc(target.budgetCurrency||state.data?.budget?.currency||'')} ${Number(target.budgetReserveAmount).toFixed(2)}${target.budgetValidation==='blocked'?`<div class="budget-block">${esc(target.budgetValidationReason||'预算阻止')}</div>`:''}`;
+}
 function renderProductCatalogs(){
   if(!state.data)return;
   const catalogs=state.data.productCatalogs||{}, rt=state.data.runtime||{};
@@ -736,12 +859,13 @@ function renderProductCatalogs(){
     publicCloud:(catalogs.publicCloud||[]).length
   };
   const gpuRows=(catalogs.publicCloud||[]).filter(x=>Number(x.gpus||0)>0);
+  const immediateRows=rows.filter(x=>['available','in_stock'].includes(String(x.status||''))).length;
   $('#productCatalogSummary').innerHTML=[
     `<div class="stat"><span>VPS</span><strong>${counts.vps}</strong></div>`,
     `<div class="stat"><span>标准 Bare Metal 配置</span><strong>${counts.baremetalServers}</strong></div>`,
     `<div class="stat"><span>Public Cloud AZ 行</span><strong>${counts.publicCloud}</strong></div>`,
     `<div class="stat"><span>GPU AZ 行</span><strong>${gpuRows.length}</strong></div>`,
-    `<div class="stat"><span>可立即/可下单</span><strong>${rows.filter(x=>['available','in_stock','orderable'].includes(x.status)).length}</strong></div>`
+    `<div class="stat"><span>即时库存行</span><strong>${immediateRows}</strong></div>`
   ].join('');
   const shown=rows.slice(0,600);
   $('#productRows').innerHTML=shown.length?shown.map(r=>{
@@ -752,11 +876,6 @@ function renderProductCatalogs(){
         ? `${Number(r.vcpus||0)} vCPU · ${Math.round(Number(r.ramMB||0)/1024)} GB RAM · ${Number(r.diskGB||0)} GB${Number(r.gpus||0)>0?` · GPU×${Number(r.gpus)}`:''}`
         :`${esc(r.memory||'默认内存')} · ${esc(r.storage||r.systemStorage||'默认存储')}${t?.dedicatedOs?`<div class="muted">目标 OS：${esc(t.dedicatedOs)}</div>`:''}`);
     const price=r.monthlyPrice===null||r.monthlyPrice===undefined?(family==='publicCloud'?'按用量':'—'):`${esc(r.currency||'')} ${Number(r.monthlyPrice).toFixed(2)}`;
-    const dcs=family==='publicCloud'
-      ? `${r.region||'—'}${r.availabilityZone?` / ${r.availabilityZone}`:''}`
-      :(r.datacenters||[]).map(x=>String(x).toUpperCase()).join(', ')||'—';
-    const err=r.availabilityError||'';
-    const stockClass=['available','in_stock'].includes(r.status)?'yes':(r.status==='orderable'?'ghost':'unknown');
     const targetState=t?.review?'REVIEW':(t?.lastState||t?.lastOrderResult||(t?'已配置':'—'));
     const isOrderableFamily=family==='vps'||family==='baremetalServers';
     const watchCell=isOrderableFamily?`<span class="admin-input-wrap" data-admin-action="修改${esc(productFamilyLabels[family]||family)}监控状态"><input type="checkbox" class="product-watch admin-control" data-target-id="${esc(tid)}" ${t?.watch?'checked':''}><i class="admin-mini-shield">🛡</i></span>`:'—';
@@ -769,12 +888,24 @@ function renderProductCatalogs(){
     return `<tr>
       <td>${esc(productFamilyLabels[family]||family)}</td>
       <td><strong>${esc(r.name||r.planCode)}</strong><div class="mono muted">${esc(r.range?`${r.range} · ${r.planCode}`:r.planCode)}</div></td>
-      <td>${config}</td><td>${price}</td><td>${esc(dcs)}</td>
-      <td><span class="orderability ${stockClass}">${esc(r.status||'unknown')}</span>${err?`<div class="ghost-note">${esc(err)}</div>`:''}</td>
-      <td>${watchCell}</td><td>${autoCell}</td><td>${priorityCell}</td><td>${qtyCell}</td>
-      <td class="decision ${t?.review?'review':''}">${esc(targetState)}</td><td>${action}</td>
+      <td>${config}</td>
+      <td>${price}</td>
+      <td>${productPaymentHtml(r,t)}</td>
+      <td>${productPeriodEstimateHtml(r,t)}</td>
+      <td>${esc(productAvailableLocations(r))}</td>
+      <td>${productStockHtml(r)}</td>
+      <td>${productOrderConfigHtml(r,t)}</td>
+      <td>${productStrategyHtml(r,t)}</td>
+      <td>${isOrderableFamily?productWatchIndexHtml(tid):'—'}</td>
+      <td>${watchCell}</td>
+      <td>${autoCell}</td>
+      <td>${priorityCell}</td>
+      <td>${qtyCell}</td>
+      <td>${isOrderableFamily?productBudgetHtml(t):'—'}</td>
+      <td class="decision ${t?.review?'review':''}">${esc(targetState)}</td>
+      <td>${action}</td>
     </tr>`;
-  }).join(''):'<tr><td colspan="12" class="muted">暂无附加产品目录。请在运行参数启用 VPS / 标准 Bare Metal / Public Cloud。</td></tr>';
+  }).join(''):'<tr><td colspan="18" class="muted">暂无附加产品目录。请在运行参数启用 VPS / 标准 Bare Metal / Public Cloud。</td></tr>';
   const errors=rt.productCatalogErrors||{};
   const notes=[];
   if(Object.keys(errors).length)notes.push('目录错误：'+Object.entries(errors).map(([k,v])=>`${productFamilyLabels[k]||k}: ${v}`).join(' | '));
