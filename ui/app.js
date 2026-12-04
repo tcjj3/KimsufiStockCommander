@@ -546,10 +546,10 @@ function renderOrphanTargetRows(){
       <td><span class="orderability ghost">⚠ 目录缺失</span><div class="muted">availability ≠ 当前可购买</div></td>
       <td class="decision no">○ 自动下单暂停<div class="muted">目标回到当前目录后才允许自动购买</div></td>
       <td>${p?`<span class="watch-pill band-${esc(p.band)}">${Number(p.watchIndex).toFixed(1)}</span>`:'—'}</td>
-      <td>${t.watch?'✓':'—'}</td>
-      <td><span class="muted">${t.autoOrder?'已请求 / 当前暂停':'关闭'}</span></td>
-      <td>${Number(t.orderPriority??50)}</td>
-      <td>${Number(t.desiredQty||1)} / ${Number(t.completedQty||0)}</td>
+      <td><span class="admin-input-wrap" data-admin-action="修改目录外目标监控状态"><input type="checkbox" class="watch admin-control" data-id="${esc(id)}" ${t.watch?'checked':''}><i class="admin-mini-shield">🛡</i></span></td>
+      <td><span class="admin-input-wrap" data-admin-action="预设目录外目标自动下单"><input type="checkbox" class="auto admin-control" data-id="${esc(id)}" ${t.autoOrder?'checked':''} ${review?'disabled':''}><i class="admin-mini-shield">🛡</i></span><div class="ghost-note">${t.autoOrder?'已预设；等待目录恢复':'可提前预设'}</div></td>
+      <td><span class="admin-input-wrap admin-input-number" data-admin-action="修改目录外目标优先级"><input type="number" class="priority-input priority admin-control" data-id="${esc(id)}" min="0" max="100" value="${Number(t.orderPriority??50)}"><i class="admin-mini-shield">🛡</i></span></td>
+      <td><span class="admin-input-wrap admin-input-number" data-admin-action="修改目录外目标数量"><input type="number" class="qty admin-control" data-id="${esc(id)}" min="1" max="50" value="${Number(t.desiredQty||1)}"><i class="admin-mini-shield">🛡</i></span> / ${Number(t.completedQty||0)}</td>
       <td>${t.budgetReserveAmount!=null?`${esc(t.budgetCurrency||state.data.budget.currency)} ${Number(t.budgetReserveAmount).toFixed(2)}`:'—'}</td>
       <td class="decision ${review?'review':''}">${esc(result)}${reason?`<div class="ghost-note">${esc(reason)}</div>`:''}</td>
       <td><button class="advanced" data-id="${esc(id)}">${review?'审核 / 设置':'设置'}</button> <button class="remove-orphan" data-id="${esc(id)}" ${review?'disabled title="先进入审核 / 设置并清除 REVIEW"':''}>删除旧目标</button></td>
@@ -589,7 +589,7 @@ function renderTable(){
     </tr>`;
   }).join('');
   const orphanHtml=renderOrphanTargetRows();
-  $('#serverRows').innerHTML=orphanHtml+catalogRowsHtml;
+  $('#serverRows').innerHTML=catalogRowsHtml+orphanHtml;
   const targetView=mergedTargets();
   const watched=Object.values(targetView).filter(x=>x.watch).length;
   const autos=Object.values(targetView).filter(x=>x.autoOrder).length;
