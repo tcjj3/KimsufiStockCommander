@@ -98,7 +98,7 @@ function renderAuthDialogState(message=''){
   if(elevate)elevate.hidden=!(authenticated&&role==='read'&&state.auth.adminAvailable);
   if(down)down.hidden=!(authenticated&&role==='admin'&&!!state.auth.baseToken&&state.auth.adminToken!==state.auth.baseToken);
   if(message)setAuthMessage(message);
-  else if(role==='admin')setAuthMessage(state.auth.authMode==='legacy-single'?'当前为 Admin（兼容单 Token 模式）。':'当前为 Admin（本次会话）。可主动降回 Read。','success');
+  else if(role==='admin')setAuthMessage(state.auth.authMode==='legacy-single'?'当前为单 Token 全权限模式。':'当前为 Admin（本次会话）。可主动降回 Read。','success');
   else if(role==='read')setAuthMessage('当前为 Read。🛡 管理员操作会在点击时请求临时授权。','success');
   else if(state.auth.storedTokenInvalid)setAuthMessage('已保存的访问 Token 无效或服务器 Token 已变更。请输入新 Token，或清除已保存 Token。','error');
   else setAuthMessage('当前未认证，浏览器未保存访问 Token。请输入 Read Token（推荐）或 Admin Token。');
@@ -108,7 +108,7 @@ function updateAuthUi(){
   const b=$('#authStatusBtn'); if(!b)return;
   b.classList.remove('auth-ok','auth-bad','auth-read','auth-admin');
   if(state.auth.required===false){b.textContent='🔓 API 鉴权未启用';b.classList.add('auth-ok');updateAdminControlMarkers();return}
-  if(state.auth.role==='admin'){b.textContent=state.auth.authMode==='legacy-single'?'🛡 Admin':'🛡 Admin · 本次会话';b.classList.add('auth-ok','auth-admin')}
+  if(state.auth.role==='admin'){b.textContent=state.auth.authMode==='legacy-single'?'🛡 全权限':'🛡 Admin · 本次会话';b.classList.add('auth-ok','auth-admin')}
   else if(state.auth.role==='read'){b.textContent='👁 Read';b.classList.add('auth-ok','auth-read')}
   else{b.textContent='🔒 API 未认证';b.classList.add('auth-bad')}
   updateAdminControlMarkers();

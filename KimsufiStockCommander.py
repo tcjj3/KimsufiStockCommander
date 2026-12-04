@@ -8238,39 +8238,64 @@ def main() -> int:
     read_token_env = str(security.get("readTokenEnv") or "KSC_READ_TOKEN")
     admin_token_env = str(security.get("adminTokenEnv") or "KSC_ADMIN_TOKEN")
     legacy_token_env = str(security.get("authTokenEnv") or "KSC_API_TOKEN")
-    read_token = str(os.environ.get(read_token_env, "") or "")
-    admin_token = str(os.environ.get(admin_token_env, "") or "")
-    legacy_token = str(os.environ.get(legacy_token_env, "") or "")
+    configured_read_token = str(os.environ.get(read_token_env, "") or "")
+    configured_admin_token = str(os.environ.get(admin_token_env, "") or "")
+    configured_legacy_token = str(os.environ.get(legacy_token_env, "") or "")
+    read_token = ""
+    admin_token = ""
+    legacy_token = ""
     auth_mode = "disabled"
+
+    def validate_configured_token(env_name: str, token: str) -> bool:
+        if token and len(token) < 24:
+            print(
+                f"API token environment variable {env_name!r} is too short (minimum 24 characters). Refusing to start.",
+                file=sys.stderr,
+            )
+            return False
+        return True
+
     if auth_enabled:
-        # If either new capability token is configured, v0.21 mode is active and
-        # the legacy token is intentionally ignored.  Otherwise KSC_API_TOKEN is
-        # preserved as a single Admin token for backwards compatibility.
-        using_capability_tokens = bool(read_token or admin_token)
-        for env_name, token in ((read_token_env, read_token), (admin_token_env, admin_token)):
-            if token and len(token) < 24:
-                print(f"API token environment variable {env_name!r} is too short (minimum 24 characters). Refusing to start.", file=sys.stderr)
+        # Trust-boundary fallback chain:
+        #
+        # 1. An explicit Admin token is the only thing that enables privilege
+        #    separation.  Read uses KSC_READ_TOKEN, falling back to KSC_API_TOKEN.
+        # 2. Without an Admin token, the Read token (or legacy API token fallback)
+        #    is the single full-control token.  There is no artificial read-only
+        #    mode with nowhere to elevate to.
+        # 3. With no token configured at all, authentication is disabled and the
+        #    trusted deployment receives full access by default.
+        if configured_admin_token:
+            effective_read_token = configured_read_token or configured_legacy_token
+            effective_read_env = read_token_env if configured_read_token else legacy_token_env
+            if not validate_configured_token(admin_token_env, configured_admin_token):
                 return 3
-        if using_capability_tokens:
-            legacy_token = ""
-            if read_token and admin_token and hmac.compare_digest(read_token.encode("utf-8"), admin_token.encode("utf-8")):
-                print("KSC_READ_TOKEN and KSC_ADMIN_TOKEN must be different values. Refusing to start.", file=sys.stderr)
+            if effective_read_token and not validate_configured_token(effective_read_env, effective_read_token):
                 return 3
-            if read_token and admin_token:
-                auth_mode = "read-admin"
-            elif read_token:
-                auth_mode = "read-only"
+
+            if effective_read_token and hmac.compare_digest(
+                effective_read_token.encode("utf-8"), configured_admin_token.encode("utf-8")
+            ):
+                # Two names pointing at the same credential are functionally one
+                # full-control token; collapse the fake split instead of rejecting
+                # startup or pretending the same secret has two privilege levels.
+                legacy_token = configured_admin_token
+                auth_mode = "legacy-single"
             else:
-                auth_mode = "admin-only"
+                read_token = effective_read_token
+                admin_token = configured_admin_token
+                auth_mode = "read-admin" if effective_read_token else "admin-only"
         else:
-            if len(legacy_token) < 24:
-                print(
-                    f"API authentication is enabled but none of {read_token_env!r}, {admin_token_env!r}, "
-                    f"or legacy {legacy_token_env!r} contains a valid token (minimum 24 characters). Refusing to start.",
-                    file=sys.stderr,
-                )
-                return 3
-            auth_mode = "legacy-single"
+            full_token = configured_read_token or configured_legacy_token
+            full_token_env = read_token_env if configured_read_token else legacy_token_env
+            if full_token:
+                if not validate_configured_token(full_token_env, full_token):
+                    return 3
+                legacy_token = full_token
+                auth_mode = "legacy-single"
+            else:
+                auth_enabled = False
+                auth_mode = "disabled"
 
     # Hold both a folder-local lock and a per-user global lock for the full
     # process lifetime.  The global lock prevents two v0.18+ copies extracted in
