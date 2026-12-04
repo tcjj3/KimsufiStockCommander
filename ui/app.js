@@ -625,11 +625,21 @@ async function openDiagnostics(id){
   try{const r=await api('/api/pricing/diagnostics','POST',{id,force:false});$('#diagnosticText').textContent=JSON.stringify(r,null,2)}catch(e){$('#diagnosticText').textContent='诊断读取失败：'+e.message}
 }
 
+function ecoTargetSource(id){
+  const row=(state.data?.catalog||[]).find(x=>x.id===id);
+  if(row)return {id,planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price};
+  const t=targetById(id);
+  if(!t||String(t.productFamily||'eco')!=='eco')return null;
+  return {id,planCode:t.planCode,category:t.category||'kimsufi',name:t.name||t.planCode,memory:t.memory||'',storage:t.storage||'',price:t.price||0};
+}
 async function toggleTarget(id,field,value){
-  const row=state.data.catalog.find(x=>x.id===id); if(!row)return;
-  const t=targetFor(row);
-  const payload={planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price};
+  const src=ecoTargetSource(id), t=targetById(id); if(!src)return;
+  const payload={...src};
   payload.watch=t?.watch||false; payload.autoOrder=t?.autoOrder||false; payload.desiredQty=t?.desiredQty||1;
+  if(t?.orderPriority!=null)payload.orderPriority=t.orderPriority;
+  if(t?.budgetReserveOverride!=null)payload.budgetReserveOverride=t.budgetReserveOverride;
+  if(t?.orderMemoryOption)payload.orderMemoryOption=t.orderMemoryOption;
+  if(t?.orderStorageOption)payload.orderStorageOption=t.orderStorageOption;
   payload[field]=value;
   if(field==='autoOrder'&&value)payload.watch=true;
   if(field==='watch'&&!value)payload.autoOrder=false;
@@ -639,32 +649,31 @@ async function toggleTarget(id,field,value){
     const result=await api('/api/target','POST',payload);
     if(result?.target)state.data.targets[id]=result.target;
     await refreshState(false);
-    toast(field==='watch'?'监控设置已更新':'自动下单目标已更新');
+    toast(field==='watch'?'监控设置已更新':(value?'自动下单已预设；当前不可买时会等待目录恢复':'自动下单目标已关闭'));
   }catch(e){
     clearTargetPending(id); toast(e.message); await refreshState(false);
   }
 }
 async function updateQty(id,value){
-  const row=state.data.catalog.find(x=>x.id===id), t=targetFor(row); if(!row||!t)return;
+  const src=ecoTargetSource(id), t=targetById(id); if(!src||!t)return;
   const desiredQty=Math.max(1,Math.min(50,Math.floor(n(value,1))));
   setTargetPending(id,{desiredQty}); renderTable();
   try{
-    const result=await api('/api/target','POST',{planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty});
+    const result=await api('/api/target','POST',{...src,watch:t.watch,autoOrder:t.autoOrder,desiredQty,orderPriority:t.orderPriority??50,budgetReserveOverride:t.budgetReserveOverride||0,orderMemoryOption:t.orderMemoryOption||'',orderStorageOption:t.orderStorageOption||''});
     if(result?.target)state.data.targets[id]=result.target;
     await refreshState(false);
   }catch(e){clearTargetPending(id);toast(e.message);await refreshState(false)}
 }
 async function updatePriority(id,value){
-  const row=state.data.catalog.find(x=>x.id===id), t=targetFor(row); if(!row||!t)return;
+  const src=ecoTargetSource(id), t=targetById(id); if(!src||!t)return;
   const p=Math.max(0,Math.min(100,Math.floor(n(value,50))));
   setTargetPending(id,{orderPriority:p}); renderTable();
   try{
-    const result=await api('/api/target','POST',{planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty:t.desiredQty,orderPriority:p,budgetReserveOverride:t.budgetReserveOverride||0});
+    const result=await api('/api/target','POST',{...src,watch:t.watch,autoOrder:t.autoOrder,desiredQty:t.desiredQty,orderPriority:p,budgetReserveOverride:t.budgetReserveOverride||0,orderMemoryOption:t.orderMemoryOption||'',orderStorageOption:t.orderStorageOption||''});
     if(result?.target)state.data.targets[id]=result.target;
     await refreshState(false);
   }catch(e){clearTargetPending(id);toast(e.message);await refreshState(false)}
 }
-
 
 function renderProductCatalogs(){
   if(!state.data)return;
