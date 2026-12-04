@@ -369,6 +369,13 @@
   <section class="stats" id="stats"></section>
 
   <section class="table-panel">
+    <div class="panel-head">
+      <div>
+        <h2>Eco 服务器监控 / 抢购目标</h2>
+        <span class="hint">目录决定“现在能不能买”，不限制监控和预设。已保存但暂时退出目录的目标会保留在表格末尾。</span>
+      </div>
+      <button id="openManualEcoTarget" type="button" data-admin-action="预设目录外 Eco 目标">预设 / 添加 Eco 目标</button>
+    </div>
     <div class="table-scroll">
       <table>
         <thead>
@@ -408,8 +415,8 @@
     <div id="productCatalogSummary" class="analytics-stats"><div class="muted">尚未启用附加产品族。</div></div>
     <div class="table-scroll product-table-scroll">
       <table class="product-table">
-        <thead><tr><th>产品族</th><th>系列 / Plan</th><th>配置</th><th>基础月价</th><th>可用位置</th><th>状态</th><th>操作</th></tr></thead>
-        <tbody id="productRows"><tr><td colspan="7" class="muted">暂无附加产品目录</td></tr></tbody>
+        <thead><tr><th>产品族</th><th>系列 / Plan</th><th>配置</th><th>基础月价</th><th>可用位置</th><th>当前库存</th><th>监控</th><th>自动下单</th><th>优先级</th><th>目标 / 完成</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody id="productRows"><tr><td colspan="12" class="muted">暂无附加产品目录</td></tr></tbody>
       </table>
     </div>
     <div id="productCatalogNote" class="hint"></div>
@@ -483,6 +490,29 @@
     <p class="hint">OVH_APP_KEY / OVH_APP_SECRET / OVH_CONSUMER_KEY 只从服务器进程环境变量读取，不写入浏览器或配置文件。“配置月租价格上限”按 P1M/default 的精确配置月价做初筛；如果配置月价未知且启用了上限，自动下单会保守阻止。预算预检和主表周期价都使用同一套 OVH public cart API 原始价格模型。价格均为未税估算，setup fee/其他一次性费用若 CLI 未暴露，不纳入该数值，需由固定/百分比预算缓冲覆盖。</p>
   </section>
 
+  <dialog id="manualEcoTargetDialog">
+    <form method="dialog" class="dialog-card">
+      <div class="panel-head"><h2>预设 / 添加 Eco 监控目标</h2><button value="cancel" class="secondary">关闭</button></div>
+      <div class="grid">
+        <label>产品系列
+          <select id="manualEcoCategory"><option value="kimsufi">Kimsufi</option><option value="soyoustart">So you Start</option><option value="rise">Rise</option></select>
+        </label>
+        <label>Plan Code<input id="manualEcoPlan" type="text" placeholder="例如 27skle06-v1"></label>
+        <label>显示名称<input id="manualEcoName" type="text" placeholder="可留空，默认使用 Plan Code"></label>
+        <label>Memory 配置<input id="manualEcoMemory" type="text" placeholder="例如 ram-128g-ddr4-ecc-2400"></label>
+        <label>Storage 配置<input id="manualEcoStorage" type="text" placeholder="例如 softraid-4x960ssd"></label>
+        <label>下单 memory option<input id="manualEcoOrderMemory" type="text" placeholder="可留空，目录恢复后自动解析"></label>
+        <label>下单 storage option<input id="manualEcoOrderStorage" type="text" placeholder="可留空，目录恢复后自动解析"></label>
+        <label>目标数量<input id="manualEcoQty" type="number" min="1" max="50" value="1"></label>
+        <label>优先级<input id="manualEcoPriority" type="number" min="0" max="100" value="50"></label>
+        <label class="checkbox-line"><input id="manualEcoWatch" type="checkbox" checked> 监控库存</label>
+        <label class="checkbox-line"><input id="manualEcoAuto" type="checkbox"> 预设自动下单</label>
+      </div>
+      <p class="hint">这个入口专门用于尚未出现在当前产品目录、临时下架或下一轮活动尚未开放的 Eco 目标。监控可以提前建立；自动下单只是“武装预设”，只有精确目标重新进入当前目录并通过实时下单检查后才会执行。</p>
+      <div class="dialog-actions"><button id="saveManualEcoTarget" type="button" class="primary" data-admin-action="保存预设 Eco 目标">保存预设目标</button></div>
+    </form>
+  </dialog>
+
   <dialog id="baremetalTargetDialog">
     <form method="dialog" class="dialog-card">
       <div class="panel-head"><h2>标准 Bare Metal 监控 / 自动抢购目标</h2><button value="cancel" class="secondary">关闭</button></div>
@@ -508,6 +538,7 @@
       <input id="vpsTargetPlan" type="hidden">
       <div class="grid">
         <label>Plan<input id="vpsTargetPlanLabel" type="text" disabled></label>
+        <label>配置 / 可用位置<input id="vpsTargetConfig" type="text" disabled></label>
         <label>操作系统<select id="vpsTargetOs"></select></label>
         <label>目标数量<input id="vpsTargetQty" type="number" min="1" max="50" value="1"></label>
         <label>优先级<input id="vpsTargetPriority" type="number" min="0" max="100" value="50"></label>

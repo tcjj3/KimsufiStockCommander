@@ -546,10 +546,10 @@ function renderOrphanTargetRows(){
       <td><span class="orderability ghost">⚠ 目录缺失</span><div class="muted">availability ≠ 当前可购买</div></td>
       <td class="decision no">○ 自动下单暂停<div class="muted">目标回到当前目录后才允许自动购买</div></td>
       <td>${p?`<span class="watch-pill band-${esc(p.band)}">${Number(p.watchIndex).toFixed(1)}</span>`:'—'}</td>
-      <td>${t.watch?'✓':'—'}</td>
-      <td><span class="muted">${t.autoOrder?'已请求 / 当前暂停':'关闭'}</span></td>
-      <td>${Number(t.orderPriority??50)}</td>
-      <td>${Number(t.desiredQty||1)} / ${Number(t.completedQty||0)}</td>
+      <td><span class="admin-input-wrap" data-admin-action="修改目录外目标监控状态"><input type="checkbox" class="watch admin-control" data-id="${esc(id)}" ${t.watch?'checked':''}><i class="admin-mini-shield">🛡</i></span></td>
+      <td><span class="admin-input-wrap" data-admin-action="预设目录外目标自动下单"><input type="checkbox" class="auto admin-control" data-id="${esc(id)}" ${t.autoOrder?'checked':''} ${review?'disabled':''}><i class="admin-mini-shield">🛡</i></span><div class="ghost-note">${t.autoOrder?'已预设；等待目录恢复':'可提前预设'}</div></td>
+      <td><span class="admin-input-wrap admin-input-number" data-admin-action="修改目录外目标优先级"><input type="number" class="priority-input priority admin-control" data-id="${esc(id)}" min="0" max="100" value="${Number(t.orderPriority??50)}"><i class="admin-mini-shield">🛡</i></span></td>
+      <td><span class="admin-input-wrap admin-input-number" data-admin-action="修改目录外目标数量"><input type="number" class="qty admin-control" data-id="${esc(id)}" min="1" max="50" value="${Number(t.desiredQty||1)}"><i class="admin-mini-shield">🛡</i></span> / ${Number(t.completedQty||0)}</td>
       <td>${t.budgetReserveAmount!=null?`${esc(t.budgetCurrency||state.data.budget.currency)} ${Number(t.budgetReserveAmount).toFixed(2)}`:'—'}</td>
       <td class="decision ${review?'review':''}">${esc(result)}${reason?`<div class="ghost-note">${esc(reason)}</div>`:''}</td>
       <td><button class="advanced" data-id="${esc(id)}">${review?'审核 / 设置':'设置'}</button> <button class="remove-orphan" data-id="${esc(id)}" ${review?'disabled title="先进入审核 / 设置并清除 REVIEW"':''}>删除旧目标</button></td>
@@ -589,7 +589,7 @@ function renderTable(){
     </tr>`;
   }).join('');
   const orphanHtml=renderOrphanTargetRows();
-  $('#serverRows').innerHTML=orphanHtml+catalogRowsHtml;
+  $('#serverRows').innerHTML=catalogRowsHtml+orphanHtml;
   const targetView=mergedTargets();
   const watched=Object.values(targetView).filter(x=>x.watch).length;
   const autos=Object.values(targetView).filter(x=>x.autoOrder).length;
@@ -625,11 +625,21 @@ async function openDiagnostics(id){
   try{const r=await api('/api/pricing/diagnostics','POST',{id,force:false});$('#diagnosticText').textContent=JSON.stringify(r,null,2)}catch(e){$('#diagnosticText').textContent='诊断读取失败：'+e.message}
 }
 
+function ecoTargetSource(id){
+  const row=(state.data?.catalog||[]).find(x=>x.id===id);
+  if(row)return {id,planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price};
+  const t=targetById(id);
+  if(!t||String(t.productFamily||'eco')!=='eco')return null;
+  return {id,planCode:t.planCode,category:t.category||'kimsufi',name:t.name||t.planCode,memory:t.memory||'',storage:t.storage||'',price:t.price||0};
+}
 async function toggleTarget(id,field,value){
-  const row=state.data.catalog.find(x=>x.id===id); if(!row)return;
-  const t=targetFor(row);
-  const payload={planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price};
+  const src=ecoTargetSource(id), t=targetById(id); if(!src)return;
+  const payload={...src};
   payload.watch=t?.watch||false; payload.autoOrder=t?.autoOrder||false; payload.desiredQty=t?.desiredQty||1;
+  if(t?.orderPriority!=null)payload.orderPriority=t.orderPriority;
+  if(t?.budgetReserveOverride!=null)payload.budgetReserveOverride=t.budgetReserveOverride;
+  if(t?.orderMemoryOption)payload.orderMemoryOption=t.orderMemoryOption;
+  if(t?.orderStorageOption)payload.orderStorageOption=t.orderStorageOption;
   payload[field]=value;
   if(field==='autoOrder'&&value)payload.watch=true;
   if(field==='watch'&&!value)payload.autoOrder=false;
@@ -639,33 +649,46 @@ async function toggleTarget(id,field,value){
     const result=await api('/api/target','POST',payload);
     if(result?.target)state.data.targets[id]=result.target;
     await refreshState(false);
-    toast(field==='watch'?'监控设置已更新':'自动下单目标已更新');
+    toast(field==='watch'?'监控设置已更新':(value?'自动下单已预设；当前不可买时会等待目录恢复':'自动下单目标已关闭'));
   }catch(e){
     clearTargetPending(id); toast(e.message); await refreshState(false);
   }
 }
 async function updateQty(id,value){
-  const row=state.data.catalog.find(x=>x.id===id), t=targetFor(row); if(!row||!t)return;
+  const src=ecoTargetSource(id), t=targetById(id); if(!src||!t)return;
   const desiredQty=Math.max(1,Math.min(50,Math.floor(n(value,1))));
   setTargetPending(id,{desiredQty}); renderTable();
   try{
-    const result=await api('/api/target','POST',{planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty});
+    const result=await api('/api/target','POST',{...src,watch:t.watch,autoOrder:t.autoOrder,desiredQty,orderPriority:t.orderPriority??50,budgetReserveOverride:t.budgetReserveOverride||0,orderMemoryOption:t.orderMemoryOption||'',orderStorageOption:t.orderStorageOption||''});
     if(result?.target)state.data.targets[id]=result.target;
     await refreshState(false);
   }catch(e){clearTargetPending(id);toast(e.message);await refreshState(false)}
 }
 async function updatePriority(id,value){
-  const row=state.data.catalog.find(x=>x.id===id), t=targetFor(row); if(!row||!t)return;
+  const src=ecoTargetSource(id), t=targetById(id); if(!src||!t)return;
   const p=Math.max(0,Math.min(100,Math.floor(n(value,50))));
   setTargetPending(id,{orderPriority:p}); renderTable();
   try{
-    const result=await api('/api/target','POST',{planCode:row.planCode,category:row.categoryKey||'kimsufi',name:row.name,memory:row.memory,storage:row.storage,price:row.price,watch:t.watch,autoOrder:t.autoOrder,desiredQty:t.desiredQty,orderPriority:p,budgetReserveOverride:t.budgetReserveOverride||0});
+    const result=await api('/api/target','POST',{...src,watch:t.watch,autoOrder:t.autoOrder,desiredQty:t.desiredQty,orderPriority:p,budgetReserveOverride:t.budgetReserveOverride||0,orderMemoryOption:t.orderMemoryOption||'',orderStorageOption:t.orderStorageOption||''});
     if(result?.target)state.data.targets[id]=result.target;
     await refreshState(false);
   }catch(e){clearTargetPending(id);toast(e.message);await refreshState(false)}
 }
 
-
+function productTargetId(row){
+  if((row.productFamily||'')==='vps')return 'vps|'+String(row.planCode||'');
+  if((row.productFamily||'')==='baremetalServers')return String(row.id||'');
+  return '';
+}
+function productTargetFor(row){
+  const id=productTargetId(row); return id?(state.data?.targets?.[id]||null):null;
+}
+function productTargetPayload(row,t={}){
+  const family=row.productFamily||'';
+  if(family==='vps')return {productFamily:'vps',planCode:row.planCode,name:row.name||row.planCode,vpsOs:t.vpsOs||'',watch:!!t.watch,autoOrder:!!t.autoOrder,desiredQty:t.desiredQty||1,orderPriority:t.orderPriority??50};
+  if(family==='baremetalServers')return {productFamily:'baremetalServers',catalogId:row.id,name:row.name||row.planCode,dedicatedOs:t.dedicatedOs||'',allowDelayedAvailability:!!t.allowDelayedAvailability,watch:!!t.watch,autoOrder:!!t.autoOrder,desiredQty:t.desiredQty||1,orderPriority:t.orderPriority??50};
+  return null;
+}
 function renderProductCatalogs(){
   if(!state.data)return;
   const catalogs=state.data.productCatalogs||{}, rt=state.data.runtime||{};
@@ -688,29 +711,36 @@ function renderProductCatalogs(){
   ].join('');
   const shown=rows.slice(0,600);
   $('#productRows').innerHTML=shown.length?shown.map(r=>{
-    const family=r.productFamily||'';
+    const family=r.productFamily||'', t=productTargetFor(r), tid=productTargetId(r);
     const config=family==='vps'
-      ? `OS ${Number((r.osChoices||[]).length)} 种 · Catalog DC ${Number((r.catalogDatacenters||[]).length)}`
+      ? `OS ${Number((r.osChoices||[]).length)} 种 · Catalog DC ${Number((r.catalogDatacenters||[]).length)}${t?.vpsOs?`<div class="muted">目标 OS：${esc(t.vpsOs)}</div>`:''}`
       :(family==='publicCloud'
         ? `${Number(r.vcpus||0)} vCPU · ${Math.round(Number(r.ramMB||0)/1024)} GB RAM · ${Number(r.diskGB||0)} GB${Number(r.gpus||0)>0?` · GPU×${Number(r.gpus)}`:''}`
-        :`${esc(r.memory||'默认内存')} · ${esc(r.storage||r.systemStorage||'默认存储')}`);
+        :`${esc(r.memory||'默认内存')} · ${esc(r.storage||r.systemStorage||'默认存储')}${t?.dedicatedOs?`<div class="muted">目标 OS：${esc(t.dedicatedOs)}</div>`:''}`);
     const price=r.monthlyPrice===null||r.monthlyPrice===undefined?(family==='publicCloud'?'按用量':'—'):`${esc(r.currency||'')} ${Number(r.monthlyPrice).toFixed(2)}`;
     const dcs=family==='publicCloud'
       ? `${r.region||'—'}${r.availabilityZone?` / ${r.availabilityZone}`:''}`
       :(r.datacenters||[]).map(x=>String(x).toUpperCase()).join(', ')||'—';
     const err=r.availabilityError||'';
+    const stockClass=['available','in_stock'].includes(r.status)?'yes':(r.status==='orderable'?'ghost':'unknown');
+    const targetState=t?.review?'REVIEW':(t?.lastState||t?.lastOrderResult||(t?'已配置':'—'));
+    const isOrderableFamily=family==='vps'||family==='baremetalServers';
+    const watchCell=isOrderableFamily?`<span class="admin-input-wrap" data-admin-action="修改${esc(productFamilyLabels[family]||family)}监控状态"><input type="checkbox" class="product-watch admin-control" data-target-id="${esc(tid)}" ${t?.watch?'checked':''}><i class="admin-mini-shield">🛡</i></span>`:'—';
+    const autoCell=isOrderableFamily?`<span class="admin-input-wrap" data-admin-action="修改${esc(productFamilyLabels[family]||family)}自动下单"><input type="checkbox" class="product-auto admin-control" data-target-id="${esc(tid)}" ${t?.autoOrder?'checked':''} ${t?.review?'disabled':''}><i class="admin-mini-shield">🛡</i></span>`:'—';
+    const priorityCell=isOrderableFamily?`<span class="admin-input-wrap admin-input-number"><input type="number" class="product-priority admin-control" data-target-id="${esc(tid)}" min="0" max="100" value="${t?.orderPriority??50}" ${t?'':'disabled'}><i class="admin-mini-shield">🛡</i></span>`:'—';
+    const qtyCell=isOrderableFamily?`<span class="admin-input-wrap admin-input-number"><input type="number" class="product-qty admin-control" data-target-id="${esc(tid)}" min="1" max="50" value="${t?.desiredQty||1}" ${t?'':'disabled'}><i class="admin-mini-shield">🛡</i></span> / ${t?.completedQty||0}`:'—';
+    const action=family==='vps'
+      ? `<button class="vps-target-btn" data-plan="${esc(r.planCode)}">${t?'设置':'监控 / 抢购'}</button>`
+      :(family==='baremetalServers'?`<button class="baremetal-target-btn" data-id="${esc(r.id)}">${t?'设置':'监控 / 抢购'}</button>`:'<span class="muted">只读库存</span>');
     return `<tr>
       <td>${esc(productFamilyLabels[family]||family)}</td>
       <td><strong>${esc(r.name||r.planCode)}</strong><div class="mono muted">${esc(r.range?`${r.range} · ${r.planCode}`:r.planCode)}</div></td>
       <td>${config}</td><td>${price}</td><td>${esc(dcs)}</td>
-      <td><span class="orderability ${['available','in_stock'].includes(r.status)?'yes':(r.status==='orderable'?'ghost':'unknown')}">${esc(r.status||'unknown')}</span>${err?`<div class="ghost-note">${esc(err)}</div>`:''}</td>
-      <td>${family==='vps'
-        ?`<button class="vps-target-btn" data-plan="${esc(r.planCode)}">监控 / 抢购</button>`
-        :(family==='baremetalServers'
-          ?`<button class="baremetal-target-btn" data-id="${esc(r.id)}">监控 / 抢购</button>`
-          :'<span class="muted">只读库存</span>')}</td>
+      <td><span class="orderability ${stockClass}">${esc(r.status||'unknown')}</span>${err?`<div class="ghost-note">${esc(err)}</div>`:''}</td>
+      <td>${watchCell}</td><td>${autoCell}</td><td>${priorityCell}</td><td>${qtyCell}</td>
+      <td class="decision ${t?.review?'review':''}">${esc(targetState)}</td><td>${action}</td>
     </tr>`;
-  }).join(''):'<tr><td colspan="7" class="muted">暂无附加产品目录。请在运行参数启用 VPS / 标准 Bare Metal / Public Cloud。</td></tr>';
+  }).join(''):'<tr><td colspan="12" class="muted">暂无附加产品目录。请在运行参数启用 VPS / 标准 Bare Metal / Public Cloud。</td></tr>';
   const errors=rt.productCatalogErrors||{};
   const notes=[];
   if(Object.keys(errors).length)notes.push('目录错误：'+Object.entries(errors).map(([k,v])=>`${productFamilyLabels[k]||k}: ${v}`).join(' | '));
@@ -722,14 +752,45 @@ function renderProductCatalogs(){
   $('#productCatalogNote').textContent=notes.join(' ');
   document.querySelectorAll('.vps-target-btn').forEach(b=>b.addEventListener('click',()=>openVpsTarget(b.dataset.plan)));
   document.querySelectorAll('.baremetal-target-btn').forEach(b=>b.addEventListener('click',()=>openBaremetalTarget(b.dataset.id)));
+  document.querySelectorAll('.product-watch').forEach(x=>x.addEventListener('change',()=>updateProductTargetField(x.dataset.targetId,'watch',x.checked)));
+  document.querySelectorAll('.product-auto').forEach(x=>x.addEventListener('change',()=>updateProductTargetField(x.dataset.targetId,'autoOrder',x.checked)));
+  document.querySelectorAll('.product-priority').forEach(x=>x.addEventListener('change',()=>updateProductTargetField(x.dataset.targetId,'orderPriority',Math.max(0,Math.min(100,Math.floor(n(x.value,50)))))));
+  document.querySelectorAll('.product-qty').forEach(x=>x.addEventListener('change',()=>updateProductTargetField(x.dataset.targetId,'desiredQty',Math.max(1,Math.min(50,Math.floor(n(x.value,1)))))));
+  updateAdminControlMarkers();
 }
-
+function productRowByTargetId(targetId){
+  if(String(targetId).startsWith('vps|')){
+    const plan=String(targetId).slice(4); return (state.data?.productCatalogs?.vps||[]).find(x=>x.planCode===plan)||null;
+  }
+  return (state.data?.productCatalogs?.baremetalServers||[]).find(x=>x.id===targetId)||null;
+}
+async function updateProductTargetField(targetId,field,value){
+  const row=productRowByTargetId(targetId); if(!row)return;
+  const existing=state.data?.targets?.[targetId]||{};
+  if(field==='autoOrder'&&value){
+    if((row.productFamily==='vps'&&!existing.vpsOs)||(row.productFamily==='baremetalServers'&&!existing.dedicatedOs)){
+      toast('启用自动下单前先在“设置”里选择操作系统。');
+      if(row.productFamily==='vps')openVpsTarget(row.planCode);else openBaremetalTarget(row.id);
+      renderProductCatalogs(); return;
+    }
+  }
+  const draft={...existing}; draft[field]=value;
+  if(field==='autoOrder'&&value)draft.watch=true;
+  if(field==='watch'&&!value)draft.autoOrder=false;
+  const payload=productTargetPayload(row,draft);
+  try{
+    const result=await api('/api/target','POST',payload,180000);
+    if(result?.target)state.data.targets[targetId]=result.target;
+    await refreshState(false); renderProductCatalogs();
+    toast(field==='watch'?'监控设置已更新':field==='autoOrder'?'自动下单设置已更新':'目标参数已更新');
+  }catch(e){toast(e.message);await refreshState(false);renderProductCatalogs()}
+}
 
 function openBaremetalTarget(rowId){
   const row=(state.data?.productCatalogs?.baremetalServers||[]).find(x=>x.id===rowId); if(!row)return;
   const t=state.data?.targets?.[rowId]||{};
   $('#baremetalTargetId').value=rowId; $('#baremetalTargetPlanLabel').value=`${row.name||row.planCode} · ${row.planCode}`;
-  $('#baremetalTargetConfig').value=`${row.memory||'默认内存'} · ${row.storage||row.systemStorage||'默认存储'}`;
+  $('#baremetalTargetConfig').value=`${row.memory||'默认内存'} · ${row.storage||row.systemStorage||'默认存储'} · ${(row.datacenters||[]).map(x=>String(x).toUpperCase()).join(', ')||'当前无现货位置'}`;
   const os=[...(row.osChoices||[])]; if(t.dedicatedOs&&!os.includes(t.dedicatedOs))os.unshift(t.dedicatedOs);
   $('#baremetalTargetOs').innerHTML=os.length?os.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join(''):'<option value="">OS 目录尚未解析</option>';
   if(t.dedicatedOs)$('#baremetalTargetOs').value=t.dedicatedOs;
@@ -742,6 +803,7 @@ function openVpsTarget(planCode){
   const row=(state.data?.productCatalogs?.vps||[]).find(x=>x.planCode===planCode); if(!row)return;
   const id='vps|'+planCode, t=state.data?.targets?.[id]||{};
   $('#vpsTargetPlan').value=planCode; $('#vpsTargetPlanLabel').value=`${row.name||planCode} · ${planCode}`;
+  $('#vpsTargetConfig').value=`OS ${(row.osChoices||[]).length} 种 · Catalog DC ${(row.catalogDatacenters||[]).length} · ${(row.datacenters||[]).map(x=>String(x).toUpperCase()).join(', ')||'当前无现货位置'}`;
   const os=[...(row.osChoices||[])]; if(t.vpsOs&&!os.includes(t.vpsOs))os.unshift(t.vpsOs);
   $('#vpsTargetOs').innerHTML=os.length?os.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join(''):'<option value="">OS 目录尚未解析</option>';
   if(t.vpsOs)$('#vpsTargetOs').value=t.vpsOs;
@@ -750,6 +812,30 @@ function openVpsTarget(planCode){
   $('#vpsTargetDialog').showModal();
 }
 
+function openManualEcoTarget(){
+  $('#manualEcoCategory').value='kimsufi'; $('#manualEcoPlan').value=''; $('#manualEcoName').value='';
+  $('#manualEcoMemory').value=''; $('#manualEcoStorage').value=''; $('#manualEcoOrderMemory').value=''; $('#manualEcoOrderStorage').value='';
+  $('#manualEcoQty').value='1'; $('#manualEcoPriority').value='50'; $('#manualEcoWatch').checked=true; $('#manualEcoAuto').checked=false;
+  $('#manualEcoTargetDialog').showModal();
+}
+async function saveManualEcoTarget(){
+  const plan=$('#manualEcoPlan').value.trim(), memory=$('#manualEcoMemory').value.trim(), storage=$('#manualEcoStorage').value.trim();
+  if(!plan){toast('Plan Code 不能为空');return}
+  const autoOrder=$('#manualEcoAuto').checked;
+  if(autoOrder&&(!memory||!storage)){toast('预设自动下单需要填写精确 Memory 与 Storage 配置；只监控时可以留空。');return}
+  const payload={
+    productFamily:'eco',category:$('#manualEcoCategory').value,planCode:plan,name:$('#manualEcoName').value.trim()||plan,
+    memory,storage,orderMemoryOption:$('#manualEcoOrderMemory').value.trim(),orderStorageOption:$('#manualEcoOrderStorage').value.trim(),
+    watch:$('#manualEcoWatch').checked||autoOrder,autoOrder,desiredQty:Math.max(1,Math.min(50,Math.floor(n($('#manualEcoQty').value,1)))),
+    orderPriority:Math.max(0,Math.min(100,Math.floor(n($('#manualEcoPriority').value,50))))
+  };
+  try{
+    const result=await api('/api/target','POST',payload,180000);
+    if(result?.target)state.data.targets[result.target.id]=result.target;
+    $('#manualEcoTargetDialog').close(); await refreshState(true);
+    toast(autoOrder?'目录外目标已预设并武装；等待目录恢复':'监控目标已预设');
+  }catch(e){toast(e.message)}
+}
 function renderStatus(){
   const d=state.data;
   if(!d?.runtime||!d?.settings)return;
@@ -1268,6 +1354,8 @@ async function refreshState(rebuild=true,forceSettings=false){
   try{return await task}finally{if(state.ui.stateRefresh===task)state.ui.stateRefresh=null}
 }
 
+$('#openManualEcoTarget').addEventListener('click',openManualEcoTarget);
+$('#saveManualEcoTarget').addEventListener('click',saveManualEcoTarget);
 $('#saveBaremetalTarget').addEventListener('click',async()=>{try{
   const id=$('#baremetalTargetId').value,row=(state.data?.productCatalogs?.baremetalServers||[]).find(x=>x.id===id);
   const payload={productFamily:'baremetalServers',catalogId:id,name:row?.name||row?.planCode||id,dedicatedOs:$('#baremetalTargetOs').value,
