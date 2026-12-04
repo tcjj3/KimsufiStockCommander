@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Kimsufi Stock Commander v0.25.1-dev
+Kimsufi Stock Commander v0.25.2-dev
 Windows-first local web dashboard for TheoBrigitte/kimsufi-notifier.
 
 Design goals:
@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
-APP_VERSION = "0.25.1-dev"
+APP_VERSION = "0.25.2-dev"
 CATALOG_OPTION_CACHE_SCHEMA = 2
 DEFAULT_PORT = 8765
 PYTHON_BITS = struct.calcsize("P") * 8
