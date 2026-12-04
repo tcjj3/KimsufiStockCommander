@@ -369,9 +369,38 @@ function orderabilityFor(row){
 }
 function orderabilityHtml(row){
   const o=orderabilityFor(row);
-  if(o.status==='orderable')return '<span class="orderability yes">✓ 可下单</span>';
-  if(o.status==='availability_only')return `<span class="orderability ghost">⚠ Availability-only</span><div class="muted">cart 缺少 ${esc((o.missingFamilies||[]).join(', ')||'配置 option')}</div>`;
-  return '<span class="orderability unknown">○ 待确认</span>';
+  if(o.status==='orderable')return '<span class="orderability yes">✓ 订单配置有效</span>';
+  if(o.status==='availability_only')return `<span class="orderability ghost">⚠ 仅 Availability</span><div class="muted">cart 缺少 ${esc((o.missingFamilies||[]).join(', ')||'配置 option')}</div>`;
+  return '<span class="orderability unknown">○ 配置待确认</span>';
+}
+function effectiveStockDatacenters(row){
+  const o=orderabilityFor(row);
+  if(o.status!=='orderable'||row.status!=='available')return [];
+  return (row.datacenters||[]).map(x=>String(x).toLowerCase());
+}
+function rawAvailabilitySummary(row){
+  return (row.rawAvailability||[]).map(x=>{
+    const dc=String(x?.code||x?.datacenter||'').toUpperCase();
+    const s=String(x?.availability||'unknown');
+    return dc?`${dc}=${s}`:s;
+  }).join(', ');
+}
+function currentStockHtml(row){
+  const effective=effectiveStockDatacenters(row);
+  if(effective.length)return `<span class="stock yes">● ${effective.map(x=>x.toUpperCase()).join(', ')}</span>`;
+  const rawImmediate=(row.rawStockDatacenters||row.datacenters||[]).map(x=>String(x).toUpperCase());
+  const ord=orderabilityFor(row), cls=String(row.rawAvailabilityClass||'').toLowerCase();
+  const raw=rawAvailabilitySummary(row);
+  if(rawImmediate.length&&ord.status!=='orderable'){
+    return `<span class="stock no">○ 非可售候选</span><div class="ghost-note">Raw 1H: ${esc(rawImmediate.join(', '))}；订单配置 ${esc(ord.status||'unknown')}</div>`;
+  }
+  const label=cls==='unknown'?'Unknown'
+    :cls==='delayed'?'延迟交付'
+    :cls==='coming_soon'?'Coming soon'
+    :cls==='error'?'Availability error'
+    :cls==='missing'?'无对应 raw 记录'
+    :'Sold out';
+  return `<span class="stock no">○ ${esc(label)}</span>${raw?`<div class="ghost-note">${esc(raw)}</div>`:''}`;
 }
 
 function effectivePayment(row,target){
@@ -448,7 +477,7 @@ function updatePaymentScanButton(){
 }
 
 function strategyDecision(row){
-  const st=state.data.settings.dcStrategy, av=(row.datacenters||[]).map(x=>x.toLowerCase());
+  const st=state.data.settings.dcStrategy, av=effectiveStockDatacenters(row);
   const selected=(st.selected||[]).map(x=>x.toLowerCase());
   const priority=(st.priority||[]).map(x=>x.toLowerCase());
   const ordered = xs => [...priority.filter(x=>xs.includes(x)),...xs.filter(x=>!priority.includes(x))];
@@ -486,7 +515,7 @@ function filteredRows(){
     const text=`${r.name} ${r.planCode} ${r.category||''} ${categoryLabels[category]||category} ${r.memory} ${r.storage} ${r.diskLabel}`.toLowerCase();
     if(q&&!text.includes(q))return false;
     if(cf!=='all'&&category!==cf)return false;
-    const isAvail=r.status==='available' && (r.datacenters||[]).length>0;
+    const isAvail=effectiveStockDatacenters(r).length>0;
     if(sf==='available'&&!isAvail)return false;
     if(sf==='unavailable'&&isAvail)return false;
     const ord=orderabilityFor(r);
@@ -526,6 +555,11 @@ function renderOrphanTargetRows(){
   return rows.map(([id,t])=>{
     const dcs=(t.lastDatacenters||[]).map(x=>String(x).toUpperCase());
     const available=t.lastState==='available'&&dcs.length>0;
+    const rawSummary=(t.rawAvailability||[]).map(x=>{
+      const dc=String(x?.code||x?.datacenter||'').toUpperCase();
+      return dc?`${dc}=${String(x?.availability||'unknown')}`:String(x?.availability||'unknown');
+    }).join(', ');
+    const rawClass=String(t.rawAvailabilityClass||'unknown');
     const review=!!t.review;
     const family=t.productFamily||'eco';
     const familyName=productFamilyLabels[family]||categoryLabels[t.category||'kimsufi']||family;
@@ -542,7 +576,7 @@ function renderOrphanTargetRows(){
       <td><span class="muted">目录外目标</span></td>
       <td>${payment}</td>
       <td><span class="muted">当前目录无法重新计算</span></td>
-      <td>${available?`<span class="stock yes">● ${esc(dcs.join(', '))}</span>`:'<span class="stock no">○ '+esc(t.lastState||'unknown')+'</span>'}<div class="ghost-note">来自保存目标的独立 availability 轮询</div></td>
+      <td>${available?`<span class="stock yes">● ${esc(dcs.join(', '))}</span>`:`<span class="stock no">○ ${esc(rawClass)}</span>`}<div class="ghost-note">${rawSummary?`Raw: ${esc(rawSummary)} · `:''}目录外 raw availability 仅作诊断，不计入当前库存</div></td>
       <td><span class="orderability ghost">⚠ 目录缺失</span><div class="muted">availability ≠ 当前可购买</div></td>
       <td class="decision no">○ 自动下单暂停<div class="muted">目标回到当前目录后才允许自动购买</div></td>
       <td>${p?`<span class="watch-pill band-${esc(p.band)}">${Number(p.watchIndex).toFixed(1)}</span>`:'—'}</td>
@@ -564,7 +598,7 @@ function renderTable(){
     const t=targetFor(r), d=strategyDecision(r), cfgMonthly=configurationMonthlyAmount(r), ord=orderabilityFor(r);
     const priceKnown=cfgMonthly!==null;
     const priceOk=!cap||(priceKnown&&cfgMonthly<=cap);
-    const canOrder=ord.status!=='availability_only';
+    const canOrder=ord.status==='orderable';
     const eligible=d.dc&&priceOk&&canOrder;
     const review=t?.review;
     const status=review?'REVIEW':(t?.completedQty>=t?.desiredQty&&t?.autoOrder?'完成':(t?.lastState||'—'));
@@ -575,7 +609,7 @@ function renderTable(){
       <td>${monthlyPriceHtml(r)}</td>
       <td>${t?(t.inheritPrice!==false?`继承 ${esc(state.data.settings.orderDefaults.priceDuration)}/${esc(state.data.settings.orderDefaults.priceMode)}`:`${esc(t.priceDuration)}/${esc(t.priceMode)}`):`全局 ${esc(state.data.settings.orderDefaults.priceDuration)}/${esc(state.data.settings.orderDefaults.priceMode)}`}${t?.priceValidation==='blocked'?'<div class="decision review">周期不支持</div>':''}</td>
       <td>${billingPreviewHtml(r,t)}</td>
-      <td>${(r.datacenters||[]).length?`<span class="stock yes">● ${(r.datacenters||[]).map(x=>x.toUpperCase()).join(', ')}</span>`:'<span class="stock no">○ Sold out</span>'}</td>
+      <td>${currentStockHtml(r)}</td>
       <td>${orderabilityHtml(r)}</td>
       <td class="decision ${eligible?'yes':'no'}">${eligible?'✓ '+d.dc.toUpperCase():'○ '+esc(!canOrder?'availability-only，不参与自动下单':(!priceOk?(priceKnown?'超出配置月价上限':'配置月价未知'):d.reason))}</td>
       <td>${(()=>{const p=predictionFor(r.id);return p?`<span class="watch-pill band-${esc(p.band)}">${Number(p.watchIndex).toFixed(1)}</span><div class="muted">置信 ${Number(p.confidence).toFixed(0)}%</div>`:'—'})()}</td>
