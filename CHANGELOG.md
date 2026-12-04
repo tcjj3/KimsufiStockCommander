@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.25.1-dev
+
+Eco raw-availability semantics correction.
+
+Highlights:
+
+- stop treating `kimsufi-notifier check`'s collapsed `available` label as authoritative stock;
+- read OVH raw Eco datacenter availability directly and preserve `unknown`, `unavailable`, delayed states and immediate `1H-*` stock separately;
+- count only immediate `1H-*` datacenters from a current, cart-representable configuration as effective stock;
+- keep retired/out-of-catalog targets observable while preventing raw availability residue from creating AVAILABLE/DC_CHANGE events or unattended orders;
+- keep raw availability on targets/catalog rows for diagnostics without promoting it to purchasability;
+- classify live checkout `plan ... was not found in the catalog 'ecoProd'` as a deterministic catalog rejection rather than a financial REVIEW;
+- rename Web UI “可下单性” to order-configuration validity and show raw availability diagnostics separately from effective stock;
+- add regressions for KS-A-style `1H-low`, sold-out `unavailable`, `unknown` ghost availability, orphan targets and retired-plan checkout rejection.
+
 ## v0.24.0-dev
 
 Public Cloud Compute/GPU availability development line.
