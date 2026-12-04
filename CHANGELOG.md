@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.25.2-dev
+
+Product-view field alignment.
+
+Highlights:
+
+- align VPS and standard Bare Metal rows with the Eco operational field set;
+- add payment policy, period estimate, order-configuration readiness, datacenter strategy result, Watch Index, budget occupancy and target state columns;
+- keep Public Cloud read-only with explicit placeholders instead of pretending checkout fields exist;
+- separate catalog locations from current stock in the product table;
+- reuse the same datacenter strategy policy across Eco, VPS and Bare Metal UI decisions;
+- distinguish Bare Metal immediate stock from delayed delivery in the aligned stock column;
+- widen the product table for the 18-column operational layout and add a static regression for the schema.
+
 ## v0.25.1-dev
 
 Eco raw-availability semantics correction.
