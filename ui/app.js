@@ -675,6 +675,20 @@ async function updatePriority(id,value){
   }catch(e){clearTargetPending(id);toast(e.message);await refreshState(false)}
 }
 
+function productTargetId(row){
+  if((row.productFamily||'')==='vps')return 'vps|'+String(row.planCode||'');
+  if((row.productFamily||'')==='baremetalServers')return String(row.id||'');
+  return '';
+}
+function productTargetFor(row){
+  const id=productTargetId(row); return id?(state.data?.targets?.[id]||null):null;
+}
+function productTargetPayload(row,t={}){
+  const family=row.productFamily||'';
+  if(family==='vps')return {productFamily:'vps',planCode:row.planCode,name:row.name||row.planCode,vpsOs:t.vpsOs||'',watch:!!t.watch,autoOrder:!!t.autoOrder,desiredQty:t.desiredQty||1,orderPriority:t.orderPriority??50};
+  if(family==='baremetalServers')return {productFamily:'baremetalServers',catalogId:row.id,name:row.name||row.planCode,dedicatedOs:t.dedicatedOs||'',allowDelayedAvailability:!!t.allowDelayedAvailability,watch:!!t.watch,autoOrder:!!t.autoOrder,desiredQty:t.desiredQty||1,orderPriority:t.orderPriority??50};
+  return null;
+}
 function renderProductCatalogs(){
   if(!state.data)return;
   const catalogs=state.data.productCatalogs||{}, rt=state.data.runtime||{};
@@ -697,29 +711,36 @@ function renderProductCatalogs(){
   ].join('');
   const shown=rows.slice(0,600);
   $('#productRows').innerHTML=shown.length?shown.map(r=>{
-    const family=r.productFamily||'';
+    const family=r.productFamily||'', t=productTargetFor(r), tid=productTargetId(r);
     const config=family==='vps'
-      ? `OS ${Number((r.osChoices||[]).length)} 种 · Catalog DC ${Number((r.catalogDatacenters||[]).length)}`
+      ? `OS ${Number((r.osChoices||[]).length)} 种 · Catalog DC ${Number((r.catalogDatacenters||[]).length)}${t?.vpsOs?`<div class="muted">目标 OS：${esc(t.vpsOs)}</div>`:''}`
       :(family==='publicCloud'
         ? `${Number(r.vcpus||0)} vCPU · ${Math.round(Number(r.ramMB||0)/1024)} GB RAM · ${Number(r.diskGB||0)} GB${Number(r.gpus||0)>0?` · GPU×${Number(r.gpus)}`:''}`
-        :`${esc(r.memory||'默认内存')} · ${esc(r.storage||r.systemStorage||'默认存储')}`);
+        :`${esc(r.memory||'默认内存')} · ${esc(r.storage||r.systemStorage||'默认存储')}${t?.dedicatedOs?`<div class="muted">目标 OS：${esc(t.dedicatedOs)}</div>`:''}`);
     const price=r.monthlyPrice===null||r.monthlyPrice===undefined?(family==='publicCloud'?'按用量':'—'):`${esc(r.currency||'')} ${Number(r.monthlyPrice).toFixed(2)}`;
     const dcs=family==='publicCloud'
       ? `${r.region||'—'}${r.availabilityZone?` / ${r.availabilityZone}`:''}`
       :(r.datacenters||[]).map(x=>String(x).toUpperCase()).join(', ')||'—';
     const err=r.availabilityError||'';
+    const stockClass=['available','in_stock'].includes(r.status)?'yes':(r.status==='orderable'?'ghost':'unknown');
+    const targetState=t?.review?'REVIEW':(t?.lastState||t?.lastOrderResult||(t?'已配置':'—'));
+    const isOrderableFamily=family==='vps'||family==='baremetalServers';
+    const watchCell=isOrderableFamily?`<span class="admin-input-wrap" data-admin-action="修改${esc(productFamilyLabels[family]||family)}监控状态"><input type="checkbox" class="product-watch admin-control" data-target-id="${esc(tid)}" ${t?.watch?'checked':''}><i class="admin-mini-shield">🛡</i></span>`:'—';
+    const autoCell=isOrderableFamily?`<span class="admin-input-wrap" data-admin-action="修改${esc(productFamilyLabels[family]||family)}自动下单"><input type="checkbox" class="product-auto admin-control" data-target-id="${esc(tid)}" ${t?.autoOrder?'checked':''} ${t?.review?'disabled':''}><i class="admin-mini-shield">🛡</i></span>`:'—';
+    const priorityCell=isOrderableFamily?`<span class="admin-input-wrap admin-input-number"><input type="number" class="product-priority admin-control" data-target-id="${esc(tid)}" min="0" max="100" value="${t?.orderPriority??50}" ${t?'':'disabled'}><i class="admin-mini-shield">🛡</i></span>`:'—';
+    const qtyCell=isOrderableFamily?`<span class="admin-input-wrap admin-input-number"><input type="number" class="product-qty admin-control" data-target-id="${esc(tid)}" min="1" max="50" value="${t?.desiredQty||1}" ${t?'':'disabled'}><i class="admin-mini-shield">🛡</i></span> / ${t?.completedQty||0}`:'—';
+    const action=family==='vps'
+      ? `<button class="vps-target-btn" data-plan="${esc(r.planCode)}">${t?'设置':'监控 / 抢购'}</button>`
+      :(family==='baremetalServers'?`<button class="baremetal-target-btn" data-id="${esc(r.id)}">${t?'设置':'监控 / 抢购'}</button>`:'<span class="muted">只读库存</span>');
     return `<tr>
       <td>${esc(productFamilyLabels[family]||family)}</td>
       <td><strong>${esc(r.name||r.planCode)}</strong><div class="mono muted">${esc(r.range?`${r.range} · ${r.planCode}`:r.planCode)}</div></td>
       <td>${config}</td><td>${price}</td><td>${esc(dcs)}</td>
-      <td><span class="orderability ${['available','in_stock'].includes(r.status)?'yes':(r.status==='orderable'?'ghost':'unknown')}">${esc(r.status||'unknown')}</span>${err?`<div class="ghost-note">${esc(err)}</div>`:''}</td>
-      <td>${family==='vps'
-        ?`<button class="vps-target-btn" data-plan="${esc(r.planCode)}">监控 / 抢购</button>`
-        :(family==='baremetalServers'
-          ?`<button class="baremetal-target-btn" data-id="${esc(r.id)}">监控 / 抢购</button>`
-          :'<span class="muted">只读库存</span>')}</td>
+      <td><span class="orderability ${stockClass}">${esc(r.status||'unknown')}</span>${err?`<div class="ghost-note">${esc(err)}</div>`:''}</td>
+      <td>${watchCell}</td><td>${autoCell}</td><td>${priorityCell}</td><td>${qtyCell}</td>
+      <td class="decision ${t?.review?'review':''}">${esc(targetState)}</td><td>${action}</td>
     </tr>`;
-  }).join(''):'<tr><td colspan="7" class="muted">暂无附加产品目录。请在运行参数启用 VPS / 标准 Bare Metal / Public Cloud。</td></tr>';
+  }).join(''):'<tr><td colspan="12" class="muted">暂无附加产品目录。请在运行参数启用 VPS / 标准 Bare Metal / Public Cloud。</td></tr>';
   const errors=rt.productCatalogErrors||{};
   const notes=[];
   if(Object.keys(errors).length)notes.push('目录错误：'+Object.entries(errors).map(([k,v])=>`${productFamilyLabels[k]||k}: ${v}`).join(' | '));
@@ -731,8 +752,39 @@ function renderProductCatalogs(){
   $('#productCatalogNote').textContent=notes.join(' ');
   document.querySelectorAll('.vps-target-btn').forEach(b=>b.addEventListener('click',()=>openVpsTarget(b.dataset.plan)));
   document.querySelectorAll('.baremetal-target-btn').forEach(b=>b.addEventListener('click',()=>openBaremetalTarget(b.dataset.id)));
+  document.querySelectorAll('.product-watch').forEach(x=>x.addEventListener('change',()=>updateProductTargetField(x.dataset.targetId,'watch',x.checked)));
+  document.querySelectorAll('.product-auto').forEach(x=>x.addEventListener('change',()=>updateProductTargetField(x.dataset.targetId,'autoOrder',x.checked)));
+  document.querySelectorAll('.product-priority').forEach(x=>x.addEventListener('change',()=>updateProductTargetField(x.dataset.targetId,'orderPriority',Math.max(0,Math.min(100,Math.floor(n(x.value,50)))))));
+  document.querySelectorAll('.product-qty').forEach(x=>x.addEventListener('change',()=>updateProductTargetField(x.dataset.targetId,'desiredQty',Math.max(1,Math.min(50,Math.floor(n(x.value,1)))))));
+  updateAdminControlMarkers();
 }
-
+function productRowByTargetId(targetId){
+  if(String(targetId).startsWith('vps|')){
+    const plan=String(targetId).slice(4); return (state.data?.productCatalogs?.vps||[]).find(x=>x.planCode===plan)||null;
+  }
+  return (state.data?.productCatalogs?.baremetalServers||[]).find(x=>x.id===targetId)||null;
+}
+async function updateProductTargetField(targetId,field,value){
+  const row=productRowByTargetId(targetId); if(!row)return;
+  const existing=state.data?.targets?.[targetId]||{};
+  if(field==='autoOrder'&&value){
+    if((row.productFamily==='vps'&&!existing.vpsOs)||(row.productFamily==='baremetalServers'&&!existing.dedicatedOs)){
+      toast('启用自动下单前先在“设置”里选择操作系统。');
+      if(row.productFamily==='vps')openVpsTarget(row.planCode);else openBaremetalTarget(row.id);
+      renderProductCatalogs(); return;
+    }
+  }
+  const draft={...existing}; draft[field]=value;
+  if(field==='autoOrder'&&value)draft.watch=true;
+  if(field==='watch'&&!value)draft.autoOrder=false;
+  const payload=productTargetPayload(row,draft);
+  try{
+    const result=await api('/api/target','POST',payload,180000);
+    if(result?.target)state.data.targets[targetId]=result.target;
+    await refreshState(false); renderProductCatalogs();
+    toast(field==='watch'?'监控设置已更新':field==='autoOrder'?'自动下单设置已更新':'目标参数已更新');
+  }catch(e){toast(e.message);await refreshState(false);renderProductCatalogs()}
+}
 
 function openBaremetalTarget(rowId){
   const row=(state.data?.productCatalogs?.baremetalServers||[]).find(x=>x.id===rowId); if(!row)return;
