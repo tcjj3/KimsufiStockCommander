@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as td:
         output=(
             "planCode memory storage status datacenters\n"
             "-------- ------ ------- ------ -----------\n"
-            "27skle06-v1 ram-128g-ecc-2400 softraid-3x1000nvme available bhs, gra\n"
+            "27skle06-v1    ram-128g-ecc-2400    softraid-3x1000nvme    available    bhs, gra\n"
         ),
     )
     calls=[]
@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as td:
         output=(
             "planCode memory storage status datacenters\n"
             "-------- ------ ------- ------ -----------\n"
-            "27skle06-v1 ram-128g-ecc-2400 softraid-3x1000nvme available gra\n"
+            "27skle06-v1    ram-128g-ecc-2400    softraid-3x1000nvme    available    gra\n"
         ),
     )
     calls=[]
