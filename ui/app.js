@@ -1330,7 +1330,7 @@ async function refreshAnalytics(){
   const target=$('#analyticsTarget').value||'',days=$('#analyticsLookback').value||'30';
   const task=(async()=>{
     try{
-      state.analytics=await api(`/api/analytics?targetId=${encodeURIComponent(target)}&lookbackDays=${encodeURIComponent(days)}`,'GET',null,12000);
+      state.analytics=await api(`/api/analytics?targetId=${encodeURIComponent(target)}&lookbackDays=${encodeURIComponent(days)}`,'GET',null,30000);
       renderAnalytics();renderTable();return state.analytics;
     }catch(e){
       $('#analyticsStats').innerHTML=`<div class="budget-block">统计读取失败：${esc(e.message)}</div>`;
@@ -1610,6 +1610,7 @@ async function refreshState(rebuild=true,forceSettings=false){
       const prevCatalogAt=previous?.runtime?.catalogUpdatedAt||'';
       const prevProducts=JSON.stringify(previous?.runtime?.productCatalogUpdatedAt||{});
       const prevOrderDefaults=JSON.stringify(previous?.settings?.orderDefaults||{});
+      const prevHistoryBytes=Number(previous?.runtime?.stockHistoryFileBytes||0);
       const core=assertStatePayload(await api('/api/state/core','GET',null,12000),{light:true});
       const fresh=ensureSectionDefaults(previous?{
         ...previous,...core,
@@ -1634,6 +1635,7 @@ async function refreshState(rebuild=true,forceSettings=false){
       }
       if(rebuild||!previous||productsChanged)void refreshProductCatalogSections();
       else if(pricingPolicyChanged)void refreshProductPricingEstimates();
+      if(previous&&Number(core.runtime?.stockHistoryFileBytes||0)!==prevHistoryBytes)void refreshAnalytics();
       if(state.data.runtime.catalogError)toast('目录错误：'+state.data.runtime.catalogError);
       return fresh;
     }catch(e){
@@ -1862,6 +1864,6 @@ $('#adminAuthDialog').addEventListener('click',e=>{if(e.target===$('#adminAuthDi
   try{await initAuth();await refreshState(true);await refreshAnalytics();}
   catch(e){toast('初始化失败：'+e.message);return}
   setInterval(()=>{void refreshState(false)},3000);
-  setInterval(()=>{void refreshAnalytics()},15000);
+  setInterval(()=>{if(!document.hidden)void refreshAnalytics()},60000);
 })();
 })();
