@@ -2768,38 +2768,39 @@ class Commander:
                     rows.append(row)
 
             # The upstream CLI collapses every non-"unavailable" token (including
-            # "unknown") into "available".  Keep it only for variant discovery;
-            # overwrite stock semantics from OVH's raw availability feed.
-            raw_by_plan: dict[str, Any] = {}
-            raw_errors: dict[str, str] = {}
-            plan_codes = list(dict.fromkeys(str(p.get("planCode", "")) for p in plans if p.get("planCode")))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {
-                    pool.submit(
-                        self._ovh_public_json,
-                        "GET",
-                        "/dedicated/server/datacenter/availabilities",
-                        query={"planCode": plan_code},
-                    ): plan_code
-                    for plan_code in plan_codes
-                }
-                for fut in as_completed(futures):
-                    plan_code = futures[fut]
-                    try:
-                        raw_by_plan[plan_code] = fut.result()
-                    except Exception as e:
-                        raw_errors[plan_code] = str(e)
-                        self.log_error(f"raw availability {plan_code}: {e}")
+            # "unknown") into "available". Keep it only for variant discovery.
+            #
+            # IMPORTANT: this endpoint already returns the complete availability
+            # feed. Query it ONCE and group in memory. The previous per-plan fanout
+            # multiplied transient OVH failures by plan-count x retries and could
+            # saturate the process/network for minutes.
+            raw_by_plan: dict[str, list[dict[str, Any]]] = {}
+            raw_feed_error = ""
+            try:
+                raw_feed = self._ovh_public_json(
+                    "GET",
+                    "/dedicated/server/datacenter/availabilities",
+                    timeout=20,
+                )
+                for item in raw_feed if isinstance(raw_feed, list) else []:
+                    if not isinstance(item, dict):
+                        continue
+                    plan_code = str(item.get("planCode", "") or "")
+                    if plan_code:
+                        raw_by_plan.setdefault(plan_code, []).append(item)
+            except Exception as e:
+                raw_feed_error = str(e)
+                self.log_error(f"raw availability aggregate: {e}")
 
             for row in rows:
                 plan_code = str(row.get("planCode", ""))
                 row["availabilitySemanticsVersion"] = 2
-                if plan_code in raw_errors:
+                if raw_feed_error:
                     row["rawAvailability"] = []
                     row["rawStockDatacenters"] = []
                     row["rawOrderableDatacenters"] = []
                     row["rawAvailabilityClass"] = "error"
-                    row["rawAvailabilityError"] = raw_errors[plan_code]
+                    row["rawAvailabilityError"] = raw_feed_error
                     row["status"] = "unknown"
                     row["datacenters"] = []
                     continue
