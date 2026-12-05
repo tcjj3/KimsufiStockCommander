@@ -32,20 +32,20 @@ def main():
         Handler.commander=FakeCommander(td);Handler.auth_enabled=True;Handler.read_token=read;Handler.admin_token=admin;Handler.legacy_token='';Handler.auth_mode='read-admin'
         srv=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=srv.serve_forever,daemon=True).start();base=f'http://127.0.0.1:{srv.server_address[1]}'
         try:
-            c,x=req(base,'/api/auth/check',read);assert c==200 and x['role']=='read' and 'state:read' in x['capabilities'] and 'settings:write' not in x['capabilities'] and x['adminAvailable']
+            c,x=req(base,'/api/auth/check',read);assert c==200 and x['role']=='admin' and 'settings:write' in x['capabilities']
             c,x=req(base,'/api/auth/check',admin);assert c==200 and x['role']=='admin' and 'settings:write' in x['capabilities']
             c,x=req(base,'/api/state',read);assert c==200 and x['secretState']=='readable'
             c,x=req(base,'/api/settings',None,'POST',{'country':'IE'});assert c==401 and x['error']=='authentication_required'
             c,x=req(base,'/api/replay',read,'POST',{});assert c==200 and x['replay']
-            c,x=req(base,'/api/settings',read,'POST',{'country':'IE'});assert c==403 and x['error']=='admin_required' and x['requiredCapability']=='settings:write' and x['adminAvailable']
-            c,x=req(base,'/api/settings',read,'POST',{'autoOrderArmed':True});assert c==403 and x['requiredCapability']=='automation:control'
+            c,x=req(base,'/api/settings',read,'POST',{'country':'IE'});assert c==200 and x['settings']['country']=='IE'
+            c,x=req(base,'/api/settings',read,'POST',{'autoOrderArmed':True});assert c==200 and x['settings']['autoOrderArmed'] is True
             c,x=req(base,'/api/settings',admin,'POST',{'country':'IE'});assert c==200 and x['settings']['country']=='IE'
         finally:srv.shutdown();srv.server_close()
     with tempfile.TemporaryDirectory() as td:
-        Handler.commander=FakeCommander(td);Handler.auth_enabled=True;Handler.read_token=read;Handler.admin_token='';Handler.legacy_token='';Handler.auth_mode='read-only'
+        Handler.commander=FakeCommander(td);Handler.auth_enabled=True;Handler.read_token=read;Handler.admin_token='';Handler.legacy_token='';Handler.auth_mode='single-full-control'
         srv=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=srv.serve_forever,daemon=True).start();base=f'http://127.0.0.1:{srv.server_address[1]}'
         try:
-            c,x=req(base,'/api/settings',read,'POST',{'country':'IE'});assert c==403 and x['adminAvailable'] is False
+            c,x=req(base,'/api/settings',read,'POST',{'country':'IE'});assert c==200 and x['settings']['country']=='IE'
         finally:srv.shutdown();srv.server_close()
-    print('v0.21 capability auth HTTP tests: OK')
+    print('v0.25.3 single full-control token HTTP tests: OK')
 if __name__=='__main__':main()
