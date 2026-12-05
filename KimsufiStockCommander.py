@@ -3499,7 +3499,7 @@ class Commander:
             url += "?" + urlencode({k: v for k, v in query.items() if v is not None})
         method_u = method.upper()
         data = None if body is None else json.dumps(body).encode("utf-8")
-        attempts = 3 if method_u == "GET" else 1
+        attempts = 2 if method_u == "GET" else 1
         last_error: Exception | None = None
         last_detail = ""
         for attempt in range(attempts):
@@ -3628,7 +3628,7 @@ class Commander:
             "expire": expire_iso,
             "ovhSubsidiary": str(self.settings.get("country", "IE")),
         }
-        obj = self._ovh_public_json("POST", "/order/cart", body=payload)
+        obj = self._ovh_public_json("POST", "/order/cart", body=payload, timeout=15)
         cart_id = str((obj or {}).get("cartId", ""))
         if not cart_id:
             raise RuntimeError("OVH public API cart creation returned no cartId")
@@ -4321,7 +4321,7 @@ class Commander:
         public_catalog = self._ovh_public_json(
             "GET", "/order/catalog/public/vps",
             query={"ovhSubsidiary": str(self.settings.get("country", "IE"))},
-            timeout=90,
+            timeout=45,
         )
         # The public catalog contains order options/addons as well as base VPS
         # offers.  OVH marks models currently sold through the order funnel with
@@ -4356,16 +4356,14 @@ class Commander:
             code = str(plan.get("planCode", "") or "")
             if not code:
                 raise ValueError("VPS plan without planCode")
-            rule_error = ""
             rules = aggregate_rules.get(code)
+            rule_error = ""
             if rules is None:
-                try:
-                    rules = self._vps_datacenter_rules(code)
-                except Exception as e:
-                    rules = {"datacenters": [], "availableDatacenters": []}
-                    rule_error = str(e)
-                    if aggregate_error:
-                        rule_error = f"aggregated: {aggregate_error} ; single: {rule_error}"
+                # Catalog refresh is a bulk/read path: never fan out to one
+                # request per VPS plan when the aggregate endpoint fails.
+                # Target polling/preflight can still query a selected plan.
+                rules = {"datacenters": [], "availableDatacenters": []}
+                rule_error = aggregate_error or "aggregated datacenter rules missing plan"
             amount, currency = _catalog_public_monthly_price(public_catalog, plan)
             available = list(rules.get("availableDatacenters", []) or [])
             return {
