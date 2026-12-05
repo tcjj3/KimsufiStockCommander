@@ -46,6 +46,15 @@ with tempfile.TemporaryDirectory() as td:
     }
     calls = []
     c.refresh_public_product_pricing = lambda family, plans, force=False: calls.append((family, tuple(plans), force)) or {}
+
+    # Disabled product families must not silently perform pricing I/O.
+    disabled = c.product_pricing_estimates({
+        "ids": ["vps|vps-demo", "baremetalServers|bm-demo.ram.storage"]
+    })
+    assert disabled["estimates"] == {}
+    assert calls == []
+
+    c.settings["productFamilies"] = ["eco", "vps", "baremetalServers"]
     c.estimate_product_checkout = lambda family, plan, duration, mode, force=False: {
         "complete": True, "amount": 20.0, "currency": "EUR", "baseAmount": 20.0,
         "optionAmount": 0.0, "options": [],
@@ -77,4 +86,4 @@ assert "single-full-control" in py
 assert "return await showAdminDialog(action||adminActionLabel(path),capability)" not in js
 assert "self._stock_episodes()" in py
 
-print("v0.25.3 split APIs + automatic product pricing + single auth boundary: OK")
+print("v0.25.4 split APIs + gated automatic pricing + single auth boundary: OK")
