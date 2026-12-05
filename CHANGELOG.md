@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.25.4-dev
+
+Control-plane responsiveness and OVH request-storm fix.
+
+Highlights:
+
+- make `/api/state/core` non-blocking: when `state_lock` is temporarily busy, return the last complete lightweight snapshot immediately with contention/stale markers instead of timing out behind background persistence;
+- prewarm the lightweight core snapshot before the worker starts;
+- replace Eco per-plan raw-availability fanout with one aggregate `/dedicated/server/datacenter/availabilities` request and in-memory grouping;
+- replace standard Bare Metal per-plan availability requests with the same aggregate-read pattern;
+- stop VPS catalog refresh from falling back to one request per plan when the aggregate datacenter endpoint fails;
+- reduce public GET retries from three to two and bound automatic price-cart creation to a short connection window;
+- treat automatic pricing cart failures as per-plan pricing errors instead of HTTP 500 tracebacks;
+- move pricing-cache JSON writes outside `state_lock`;
+- do not auto-price VPS/Bare Metal rows when those product families are disabled.
+
 ## v0.25.3-dev
 
 Split UI transport, automatic product pricing, and trusted-zone auth simplification.
