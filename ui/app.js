@@ -2,7 +2,7 @@
 'use strict';
 
 const $ = s => document.querySelector(s);
-const state = { data:null, analytics:null, replay:null, portfolioReplay:null, optimizer:null, filter:{ram:new Set(),disk:new Set()}, ui:{settingsInitialized:false,dirtySections:new Set(),stateRefresh:null,analyticsRefresh:null,lastStateError:'',pendingTargets:new Map()}, auth:{required:null,authenticated:false,role:'',capabilities:[],baseToken:'',adminToken:'',waitPromise:null,waitResolve:null,dialogMandatory:false,storedTokenInvalid:false,adminAvailable:false,authMode:'',elevationPromise:null,elevationResolve:null,elevationReject:null,elevationContext:null} };
+const state = { data:null, analytics:null, replay:null, portfolioReplay:null, optimizer:null, filter:{ram:new Set(),disk:new Set()}, ui:{settingsInitialized:false,dirtySections:new Set(),stateRefresh:null,ecoCatalogRefresh:null,ecoPricingRefresh:null,productCatalogRefresh:null,productPricingRefresh:null,analyticsRefresh:null,lastStateError:'',pendingTargets:new Map()}, auth:{required:null,authenticated:false,role:'',capabilities:[],baseToken:'',adminToken:'',waitPromise:null,waitResolve:null,dialogMandatory:false,storedTokenInvalid:false,adminAvailable:false,authMode:'',elevationPromise:null,elevationResolve:null,elevationReject:null,elevationContext:null} };
 const diskLabels = {nvme:'NVMe',ssd:'SATA SSD',hdd:'HDD',other:'Other'};
 const categoryLabels = {kimsufi:'Kimsufi',soyoustart:'So you Start',rise:'Rise'};
 const productFamilyLabels = {eco:'OVH Eco',vps:'OVH VPS',baremetalServers:'OVH Bare Metal',publicCloud:'Public Cloud Compute/GPU'};
@@ -242,8 +242,21 @@ async function submitAdminElevation(sessionMode){
   }else finishElevation({token,session:false});
 }
 async function requestAdminAuthorization(path,capability,action=''){
-  if(state.auth.role==='admin')return {token:effectiveApiToken(),session:true};
-  if(!state.auth.adminAvailable)throw new Error('此 Commander 未配置 Admin Token；当前是只读服务器。');
+  if(state.auth.required===false||state.auth.role==='admin'||state.auth.authMode==='single-full-control'){
+    return {token:effectiveApiToken(),session:true};
+  }
+  // Compatibility check for a browser tab that survived a server restart from
+  // the old split-role build. Never invent an Admin-token requirement locally.
+  try{
+    const r=await fetch('/api/health',{cache:'no-store'});
+    const h=await r.json();
+    if(!h.authRequired||h.role==='admin'||h.authMode==='single-full-control'){
+      state.auth.required=!!h.authRequired;state.auth.authenticated=true;state.auth.role='admin';
+      state.auth.capabilities=h.capabilities||[];state.auth.adminAvailable=true;state.auth.authMode=h.authMode||'disabled';
+      updateAuthUi();return {token:effectiveApiToken(),session:true};
+    }
+  }catch(e){}
+  if(!state.auth.adminAvailable)throw new Error('当前服务器未提供可用的操作凭证。');
   return await showAdminDialog(action||adminActionLabel(path),capability);
 }
 async function api(path, method='GET', body=null, timeoutMs=30000, options={}){
@@ -738,19 +751,34 @@ function productPaymentHtml(row,target){
 function productPeriodEstimateHtml(row,target){
   if((row.productFamily||'')==='publicCloud')return '—';
   const cfg=effectivePayment(row,target||{});
-  if(target?.resolvedCheckoutEstimateComplete && target.resolvedCheckoutEstimateAmount!==null && target.resolvedCheckoutEstimateAmount!==undefined){
-    const cur=target.resolvedCheckoutEstimateCurrency||target.resolvedPriceCurrency||row.currency||'';
-    const amount=Number(target.resolvedCheckoutEstimateAmount||0);
+  const auto=(state.data?.productPricingEstimates||{})[row.id]||null;
+  const targetEstimate=(target?.resolvedCheckoutEstimateComplete
+    && target.resolvedCheckoutEstimateAmount!==null
+    && target.resolvedCheckoutEstimateAmount!==undefined)
+    ? {complete:true,amount:target.resolvedCheckoutEstimateAmount,
+       currency:target.resolvedCheckoutEstimateCurrency||target.resolvedPriceCurrency||row.currency||'',
+       duration:target.effectivePriceDuration||cfg.duration,mode:target.effectivePriceMode||cfg.mode,
+       baseAmount:target.resolvedPriceAmount,optionAmount:target.resolvedOptionPriceAmount}
+    : null;
+  const estimate=(targetEstimate&&targetEstimate.duration===cfg.duration&&targetEstimate.mode===cfg.mode)
+    ? targetEstimate
+    : (auto&&auto.duration===cfg.duration&&auto.mode===cfg.mode?auto:null);
+  if(estimate?.complete&&estimate.amount!==null&&estimate.amount!==undefined){
+    const cur=estimate.currency||row.currency||'';
+    const amount=Number(estimate.amount||0);
     const months=durationMonths(cfg.duration);
     const monthly=months&&amount>0?`<div class="muted">≈ ${esc(cur)} ${(amount/months).toFixed(2)}/mo</div>`:'';
-    return `<strong>${esc(cur)} ${amount.toFixed(2)}</strong><div class="muted">${esc(cfg.duration||'—')} / ${esc(cfg.mode||'—')}</div>${monthly}`;
+    const breakdown=(estimate.baseAmount!==undefined&&estimate.baseAmount!==null)
+      ?`<div class="muted">Plan ${Number(estimate.baseAmount||0).toFixed(2)} + 配置 ${Number(estimate.optionAmount||0).toFixed(2)}</div>`:'';
+    return `<strong>${esc(cur)} ${amount.toFixed(2)}</strong><div class="muted">${esc(cfg.duration||'—')} / ${esc(cfg.mode||'—')}</div>${monthly}${breakdown}`;
+  }
+  if(auto&&!auto.complete){
+    return `<span class="price-unsupported">估算不可用</span><div class="muted">${esc(auto.reason||'pricing incomplete')}</div>`;
   }
   if(target?.priceValidation==='blocked'){
     return `<span class="price-unsupported">周期/配置不可用</span><div class="muted">${esc(target.priceValidationMessage||target.lastOrderResult||'price preflight blocked')}</div>`;
   }
-  return target
-    ? `<span class="muted">待订单预检</span><div class="muted">${esc(cfg.duration||'—')} / ${esc(cfg.mode||'—')}</div>`
-    : '<span class="muted">未设目标</span>';
+  return `<span class="muted">${state.ui.productPricingRefresh?'自动估算中…':'等待自动估算'}</span><div class="muted">${esc(cfg.duration||'—')} / ${esc(cfg.mode||'—')}</div>`;
 }
 function productAvailableLocations(row){
   const family=row.productFamily||'';
@@ -1205,7 +1233,7 @@ async function loadPricesForDialog(){
     $('#loadPrices').disabled=true; $('#loadPrices').textContent='读取中...';
     const r=await api('/api/prices','POST',{planCode:t.planCode});
     setPriceProfileOptions(r.prices,t.priceDuration||'',t.priceMode||'');
-    state.data=await api('/api/state'); renderTable();
+    await refreshEcoPricingSection(); renderTable();
     toast(`读取到 ${r.prices.length} 个付款组合`);
   }catch(e){toast(e.message)}finally{$('#loadPrices').disabled=false;$('#loadPrices').textContent='读取付款周期'}
 }
@@ -1467,47 +1495,144 @@ function exportReplay(){
 
 function assertStatePayload(payload,{light=false}={}){
   if(!payload||typeof payload!=='object')throw new Error('状态接口返回了空响应');
-  if(!payload.settings||typeof payload.settings!=='object')throw new Error('状态接口响应缺少 settings，已保留上一份状态');
-  if(!payload.runtime||typeof payload.runtime!=='object')throw new Error('状态接口响应缺少 runtime，已保留上一份状态');
-  if(!payload.targets||typeof payload.targets!=='object')throw new Error('状态接口响应缺少 targets，已保留上一份状态');
-  if(light&&payload.light!==true)throw new Error('轻量状态接口返回了错误响应类型');
+  if(!payload.settings||typeof payload.settings!=='object')throw new Error('核心状态响应缺少 settings，已保留上一份状态');
+  if(!payload.runtime||typeof payload.runtime!=='object')throw new Error('核心状态响应缺少 runtime，已保留上一份状态');
+  if(!payload.targets||typeof payload.targets!=='object')throw new Error('核心状态响应缺少 targets，已保留上一份状态');
+  if(light&&payload.light!==true)throw new Error('核心状态接口返回了错误响应类型');
   return payload;
 }
-
+function ensureSectionDefaults(data){
+  const d=data||{};
+  if(!Array.isArray(d.catalog))d.catalog=[];
+  if(!d.productCatalogs)d.productCatalogs={vps:[],baremetalServers:[],publicCloud:[]};
+  for(const fam of ['vps','baremetalServers','publicCloud'])if(!Array.isArray(d.productCatalogs[fam]))d.productCatalogs[fam]=[];
+  if(!d.paymentProfiles)d.paymentProfiles={profiles:[],byPlan:{}};
+  if(!d.configurationPricePreviews)d.configurationPricePreviews={};
+  if(!d.configurationMonthlyPricePreviews)d.configurationMonthlyPricePreviews={};
+  if(!d.orderability)d.orderability={};
+  if(!d.productPricingEstimates)d.productPricingEstimates={};
+  if(!d.productPricingErrors)d.productPricingErrors={};
+  return d;
+}
+async function refreshEcoCatalogSection(){
+  if(state.ui.ecoCatalogRefresh)return state.ui.ecoCatalogRefresh;
+  const task=(async()=>{
+    try{
+      const r=await api('/api/catalog/eco','GET',null,45000);
+      if(!state.data)return r;
+      state.data.catalog=Array.isArray(r.catalog)?r.catalog:[];
+      state.data.orderability={...(state.data.orderability||{}),...(r.orderability||{})};
+      state.data.runtime={...(state.data.runtime||{}),...(r.runtime||{})};
+      buildFilterControls();renderTable();updatePaymentScanButton();
+      return r;
+    }catch(e){toast('Eco 目录读取失败：'+e.message);return null}
+  })();
+  state.ui.ecoCatalogRefresh=task;
+  try{return await task}finally{if(state.ui.ecoCatalogRefresh===task)state.ui.ecoCatalogRefresh=null}
+}
+async function refreshEcoPricingSection(){
+  if(state.ui.ecoPricingRefresh)return state.ui.ecoPricingRefresh;
+  const task=(async()=>{
+    try{
+      const r=await api('/api/pricing/eco','GET',null,90000);
+      if(!state.data)return r;
+      state.data.paymentProfiles=r.paymentProfiles||{profiles:[],byPlan:{}};
+      state.data.configurationPricePreviews=r.configurationPricePreviews||{};
+      state.data.configurationMonthlyPricePreviews=r.configurationMonthlyPricePreviews||{};
+      state.data.orderability={...(state.data.orderability||{}),...(r.orderability||{})};
+      renderGlobalPaymentProfiles($('#priceDuration')?.value||'', $('#priceMode')?.value||'');
+      renderTable();return r;
+    }catch(e){toast('Eco 价格读取失败：'+e.message);return null}
+  })();
+  state.ui.ecoPricingRefresh=task;
+  try{return await task}finally{if(state.ui.ecoPricingRefresh===task)state.ui.ecoPricingRefresh=null}
+}
+async function refreshOneProductCatalog(family){
+  try{
+    const r=await api(`/api/catalog/products?family=${encodeURIComponent(family)}`,'GET',null,90000);
+    if(!state.data)return r;
+    const rows=r.productCatalogs?.[family]||[];
+    state.data.productCatalogs[family]=Array.isArray(rows)?rows:[];
+    state.data.runtime.productCatalogUpdatedAt={
+      ...(state.data.runtime.productCatalogUpdatedAt||{}),
+      ...(r.runtime?.productCatalogUpdatedAt||{})
+    };
+    state.data.runtime.productCatalogErrors={
+      ...(state.data.runtime.productCatalogErrors||{}),
+      ...(r.runtime?.productCatalogErrors||{})
+    };
+    renderProductCatalogs();return r;
+  }catch(e){toast(`${productFamilyLabels[family]||family} 目录读取失败：${e.message}`);return null}
+}
+async function refreshProductCatalogSections(){
+  if(state.ui.productCatalogRefresh)return state.ui.productCatalogRefresh;
+  const task=Promise.allSettled([
+    refreshOneProductCatalog('vps'),
+    refreshOneProductCatalog('baremetalServers'),
+    refreshOneProductCatalog('publicCloud'),
+  ]);
+  state.ui.productCatalogRefresh=task;
+  try{
+    const result=await task;
+    void refreshProductPricingEstimates();
+    return result;
+  }finally{if(state.ui.productCatalogRefresh===task)state.ui.productCatalogRefresh=null}
+}
+async function refreshProductPricingEstimates(){
+  if(state.ui.productPricingRefresh)return state.ui.productPricingRefresh;
+  if(!state.data)return null;
+  const rows=[];
+  for(const fam of ['vps','baremetalServers']){
+    for(const row of (state.data.productCatalogs?.[fam]||[]))rows.push(row);
+  }
+  const ids=rows.slice(0,600).map(x=>x.id).filter(Boolean);
+  if(!ids.length)return null;
+  const task=(async()=>{
+    try{
+      renderProductCatalogs();
+      const r=await api('/api/pricing/products','POST',{ids},180000);
+      if(!state.data)return r;
+      state.data.productPricingEstimates={...(state.data.productPricingEstimates||{}),...(r.estimates||{})};
+      state.data.productPricingErrors={...(state.data.productPricingErrors||{}),...(r.errors||{})};
+      renderProductCatalogs();return r;
+    }catch(e){toast('VPS/Bare Metal 自动价格估算失败：'+e.message);return null}
+  })();
+  state.ui.productPricingRefresh=task;
+  try{return await task}finally{
+    if(state.ui.productPricingRefresh===task)state.ui.productPricingRefresh=null;
+    if(state.data)renderProductCatalogs();
+  }
+}
 async function refreshState(rebuild=true,forceSettings=false){
   if(state.ui.stateRefresh)return state.ui.stateRefresh;
   const task=(async()=>{
     try{
       const previous=state.data;
-      const oldCatalogLen=previous?.catalog?.length||0;
-      const useLight=!rebuild&&!!previous;
-      const stateTimeoutMs=useLight?12000:30000;
-      let fresh=await api(useLight?'/api/state?light=1':'/api/state','GET',null,stateTimeoutMs);
-      assertStatePayload(fresh,{light:useLight});
-      let catalogChanged=false;
-      if(fresh?.light&&previous){
-        catalogChanged=(fresh.runtime?.catalogUpdatedAt||'')!==(previous.runtime?.catalogUpdatedAt||'');
-        fresh={
-          ...previous,...fresh,
-          catalog:previous.catalog||[],
-          productCatalogs:previous.productCatalogs||{},
-          paymentProfiles:previous.paymentProfiles||{},
-          configurationPricePreviews:previous.configurationPricePreviews||{},
-          configurationMonthlyPricePreviews:previous.configurationMonthlyPricePreviews||{},
-          orderability:previous.orderability||{}
-        };
-      }
-      assertStatePayload(fresh,{light:false});
+      const prevCatalogAt=previous?.runtime?.catalogUpdatedAt||'';
+      const prevProducts=JSON.stringify(previous?.runtime?.productCatalogUpdatedAt||{});
+      const core=assertStatePayload(await api('/api/state/core','GET',null,12000),{light:true});
+      const fresh=ensureSectionDefaults(previous?{
+        ...previous,...core,
+        catalog:previous.catalog,
+        productCatalogs:previous.productCatalogs,
+        paymentProfiles:previous.paymentProfiles,
+        configurationPricePreviews:previous.configurationPricePreviews,
+        configurationMonthlyPricePreviews:previous.configurationMonthlyPricePreviews,
+        orderability:previous.orderability,
+        productPricingEstimates:previous.productPricingEstimates,
+        productPricingErrors:previous.productPricingErrors,
+      }:core);
       reconcilePendingTargets(fresh);
-      state.data=fresh;
-      state.ui.lastStateError='';
-      renderStatus();
-      renderSettings(forceSettings);
-      if(rebuild||oldCatalogLen!==(state.data.catalog||[]).length)buildFilterControls();
-      renderTable();
-      renderProductCatalogs();
+      state.data=fresh;state.ui.lastStateError='';
+      renderStatus();renderSettings(forceSettings);renderTable();renderProductCatalogs();
+      const ecoChanged=(core.runtime?.catalogUpdatedAt||'')!==prevCatalogAt;
+      const productsChanged=JSON.stringify(core.runtime?.productCatalogUpdatedAt||{})!==prevProducts;
+      if(rebuild||!previous||ecoChanged){
+        void refreshEcoCatalogSection();
+        void refreshEcoPricingSection();
+      }
+      if(rebuild||!previous||productsChanged)void refreshProductCatalogSections();
       if(state.data.runtime.catalogError)toast('目录错误：'+state.data.runtime.catalogError);
-      if(catalogChanged)setTimeout(()=>{void refreshState(true)},0);
       return fresh;
     }catch(e){
       const msg=String(e?.message||e);
@@ -1557,7 +1682,7 @@ $('#scanPaymentProfiles').addEventListener('click',async()=>{
   try{
     btn.dataset.busy='1';btn.disabled=true;btn.textContent='扫描付款组合与配置价格…';
     const r=await api('/api/prices/scan','POST',{force:true},180000);
-    state.data=await api('/api/state');renderGlobalPaymentProfiles(draftD,draftM);syncPaymentPresetUi(false);markSettingsDirty();renderTable();
+    await refreshEcoPricingSection();renderGlobalPaymentProfiles(draftD,draftM);syncPaymentPresetUi(false);markSettingsDirty();renderTable();
     const cs=r.configurationScan||{};
     toast(`发现 ${r.profiles.length} 种付款组合；Plan ${r.cachedPlanCount}/${r.catalogPlanCount}；配置价格 ${cs.cachedPairCount||0}/${cs.pairCount||0}`);
   }
@@ -1715,8 +1840,15 @@ $('#authTokenToggle').addEventListener('click',()=>{
   const i=$('#apiTokenInput');const showing=i.type==='text';setPasswordToggle('#apiTokenInput','#authTokenToggle',!showing);i.focus();
 });
 
+$('#adminAuthDialog').addEventListener('submit',e=>e.preventDefault());
 $('#adminTokenInput').addEventListener('input',syncAdminButtons);
-$('#adminTokenInput').addEventListener('keydown',e=>{if(e.key==='Enter'&&!$('#adminOnce').hidden&&!$('#adminOnce').disabled){e.preventDefault();$('#adminOnce').click()}});
+$('#adminTokenInput').addEventListener('keydown',e=>{
+  if(e.key!=='Enter')return;
+  e.preventDefault();
+  if(!$('#adminOnce').hidden&&!$('#adminOnce').disabled)$('#adminOnce').click();
+  else if(!$('#adminSession').hidden&&!$('#adminSession').disabled)$('#adminSession').click();
+  else setAdminMessage('当前没有需要输入的 Admin Token。','error');
+});
 $('#adminTokenToggle').addEventListener('click',()=>{const i=$('#adminTokenInput');const showing=i.type==='text';setPasswordToggle('#adminTokenInput','#adminTokenToggle',!showing);i.focus()});
 $('#adminOnce').addEventListener('click',()=>submitAdminElevation(false));
 $('#adminSession').addEventListener('click',()=>submitAdminElevation(true));
