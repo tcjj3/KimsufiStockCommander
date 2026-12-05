@@ -4374,40 +4374,52 @@ class Commander:
         public_catalog = self._ovh_public_json(
             "GET", "/order/catalog/public/baremetalServers",
             query={"ovhSubsidiary": str(self.settings.get("country", "IE"))},
-            timeout=90,
+            timeout=60,
         )
         plans = _catalog_public_plans(public_catalog)
         if not plans:
             raise ValueError("OVH public Bare Metal catalog returned no plans")
-        workers = max(1, min(6, int(self.settings.get("catalogWorkers", 4))))
 
-        def build_plan(plan: dict[str, Any]) -> list[dict[str, Any]]:
+        # The availability endpoint is already aggregate. Fetch once instead of
+        # issuing one request per plan; the latter produced thousands of rows and
+        # a large burst of 10054/10060 failures on live Windows runs.
+        availability_by_plan: dict[str, list[dict[str, Any]]] = {}
+        availability_error = ""
+        try:
+            availability_raw = self._ovh_public_json(
+                "GET", "/dedicated/server/datacenter/availabilities", timeout=20
+            )
+            for item in availability_raw if isinstance(availability_raw, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                code = str(item.get("planCode", "") or "")
+                if code:
+                    availability_by_plan.setdefault(code, []).append(item)
+        except Exception as e:
+            availability_error = str(e)
+            self.log_error(f"baremetal availability aggregate: {e}")
+
+        rows: list[dict[str, Any]] = []
+        for plan in plans:
             code = str(plan.get("planCode", "") or "")
             if not code:
-                return []
+                continue
             amount, currency = _catalog_public_monthly_price(public_catalog, plan)
-            try:
-                avail_raw = self._ovh_public_json(
-                    "GET", "/dedicated/server/datacenter/availabilities",
-                    query={"planCode": code},
-                )
-                configs = normalize_baremetal_availability(avail_raw, plan_code=code)
-                error = ""
-            except Exception as e:
-                configs = []
-                error = str(e)
+            configs = normalize_baremetal_availability(
+                availability_by_plan.get(code, []), plan_code=code
+            )
+            error = availability_error
             if not configs:
                 configs = [{
                     "fqn": code, "planCode": code, "memory": "", "storage": "",
                     "systemStorage": "", "datacenters": [], "orderableDatacenters": [],
                     "inStockDatacenters": [],
                 }]
-            out: list[dict[str, Any]] = []
             for cfg in configs:
                 orderable = list(cfg.get("orderableDatacenters", []) or [])
                 instock = list(cfg.get("inStockDatacenters", []) or [])
                 fqn = str(cfg.get("fqn") or code)
-                out.append({
+                rows.append({
                     "id": f"baremetalServers|{fqn}",
                     "productFamily": "baremetalServers",
                     "productLabel": PRODUCT_FAMILY_LABELS["baremetalServers"],
@@ -4428,13 +4440,7 @@ class Commander:
                     "regionChoices": _catalog_config_values(public_catalog, code, "region"),
                     "availabilityError": error,
                 })
-            return out
 
-        rows: list[dict[str, Any]] = []
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futs = [pool.submit(build_plan, p) for p in plans]
-            for fut in as_completed(futs):
-                rows.extend(fut.result())
         rows.sort(key=lambda x: (str(x.get("range", "")), str(x.get("name", "")), str(x.get("memory", "")), str(x.get("storage", ""))))
         return rows
 
