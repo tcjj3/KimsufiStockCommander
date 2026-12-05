@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
-APP_VERSION = "0.25.3-dev"
+APP_VERSION = "0.25.4-dev"
 CATALOG_OPTION_CACHE_SCHEMA = 2
 DEFAULT_PORT = 8765
 PYTHON_BITS = struct.calcsize("P") * 8
@@ -780,6 +780,10 @@ class Commander:
         self.snapshot_cache_at = 0.0
         self.snapshot_last_build_ms = 0.0
         self.snapshot_building = False
+        # /api/state/core must stay responsive even if a background mutation is
+        # temporarily holding state_lock for persistence. Keep the last complete
+        # light snapshot as a stale-but-usable fallback.
+        self.light_snapshot_cache: dict[str, Any] | None = None
         # Monotonic logical revision for UI-visible mutable state. Mutating APIs
         # increment it so an in-flight snapshot built from older target/settings
         # data can never overwrite the cache after a successful save.
@@ -6899,16 +6903,37 @@ class Commander:
                 self.snapshot_build_lock.release()
 
     def light_snapshot(self) -> dict[str, Any]:
-        """Small high-frequency state view; heavy catalog/pricing data stays client-side.
+        """Small high-frequency state view with non-blocking stale fallback.
 
-        The Web UI polls this every few seconds and only requests a full snapshot on
-        startup or when catalog/pricing-affecting operations explicitly require it.
+        Heavy catalog/pricing data stays in independent APIs.  If a background
+        mutation temporarily owns state_lock, return the last completed core
+        snapshot immediately rather than making the browser wait behind it.
         """
         ok, missing = self.auth_ready()
-        with self.state_lock:
+
+        acquired = self.state_lock.acquire(blocking=False)
+        if not acquired:
+            cached = self.light_snapshot_cache
+            if cached is not None:
+                out = {
+                    **cached,
+                    "runtime": {
+                        **dict(cached.get("runtime") or {}),
+                        "coreStateStale": True,
+                        "coreStateContention": True,
+                    },
+                }
+                return out
+            # Startup prewarms this cache before the worker starts. This blocking
+            # fallback only exists for unusual direct/test callers before prewarm.
+            self.state_lock.acquire()
+            acquired = True
+
+        try:
             settings = json.loads(json.dumps(self.settings))
             targets = {k: dict(v) for k, v in self.targets.items()}
             notifications = list(reversed([dict(x) for x in self.notification_history[-50:]]))
+            revision = int(self.snapshot_generation)
             runtime = {
                 "catalogRefreshing": self.catalog_refreshing,
                 "catalogUpdatedAt": self.catalog_updated_at,
@@ -6934,32 +6959,74 @@ class Commander:
                 "memoryDegradedAt": self.memory_degraded_at,
                 "memoryFailureCount": int(self.memory_failure_count),
                 "memoryAutoOrderDisarmed": bool(self.memory_autoorder_disarmed),
-                "stockHistoryFileBytes": self.stock_history_path.stat().st_size if self.stock_history_path.exists() else 0,
                 "stockHistoryCacheEntries": len(self._stock_history_cache),
                 "snapshotBuildMs": self.snapshot_last_build_ms,
                 "snapshotBuilding": bool(self.snapshot_building),
                 "snapshotAgeMs": (round(max(0.0, (time.monotonic() - self.snapshot_cache_at) * 1000.0), 1)
                                   if self.snapshot_cache is not None and self.snapshot_cache_at > 0 else None),
-                "cliFound": self.cli_exists(),
                 "cliCapabilities": dict(self.cli_capabilities or {"status": "not_probed"}),
                 "productCatalogUpdatedAt": dict(self.product_catalog_updated_at),
                 "productCatalogErrors": dict(self.product_catalog_errors),
                 "authReady": ok,
                 "missingCredentials": missing,
                 "knownDatacenters": list(self._known_datacenters_cache),
-                "telegramTokenReady": bool(os.environ.get(str(settings.get("notifications", {}).get("telegramTokenEnv", "KSC_TELEGRAM_BOT_TOKEN")))),
+                "coreStateStale": False,
+                "coreStateContention": False,
             }
-        return {
+            budget_policy = dict(self.settings.get("budgetPolicy", {}))
+            budget_ledger = [dict(x) for x in self.budget_ledger]
+        finally:
+            if acquired:
+                self.state_lock.release()
+
+        # Filesystem/environment probes are deliberately outside state_lock.
+        try:
+            history_bytes = self.stock_history_path.stat().st_size if self.stock_history_path.exists() else 0
+        except OSError:
+            history_bytes = 0
+        runtime["stockHistoryFileBytes"] = history_bytes
+        runtime["cliFound"] = self.cli_exists()
+        runtime["telegramTokenReady"] = bool(os.environ.get(
+            str(settings.get("notifications", {}).get("telegramTokenEnv", "KSC_TELEGRAM_BOT_TOKEN"))
+        ))
+
+        currency = str(budget_policy.get("currency", "EUR") or "EUR").upper()
+        baseline = max(0.0, float(budget_policy.get("baselineReserved", 0) or 0))
+        ledger_reserved = sum(
+            max(0.0, float(x.get("reservedAmount", 0) or 0))
+            for x in budget_ledger
+            if str(x.get("currency", "")).upper() == currency
+        )
+        foreign = sum(
+            1 for x in budget_ledger
+            if x.get("currency") and str(x.get("currency")).upper() != currency
+        )
+        used = round(baseline + ledger_reserved, 2)
+        limit = max(0.0, float(budget_policy.get("totalLimit", 0) or 0))
+        budget = {
+            "enabled": bool(budget_policy.get("enabled")),
+            "currency": currency,
+            "totalLimit": limit,
+            "baselineReserved": round(baseline, 2),
+            "ledgerReserved": round(ledger_reserved, 2),
+            "usedReserved": used,
+            "remaining": None if limit <= 0 else round(max(0.0, limit - used), 2),
+            "foreignEntryCount": foreign,
+            "entries": list(reversed(budget_ledger[-20:])),
+        }
+        result = {
             "version": APP_VERSION,
-            "stateRevision": int(self.snapshot_generation),
+            "stateRevision": revision,
             "demo": self.demo,
             "light": True,
             "settings": settings,
             "targets": targets,
-            "budget": self.budget_summary(),
+            "budget": budget,
             "notifications": notifications,
             "runtime": runtime,
         }
+        self.light_snapshot_cache = result
+        return result
 
     def health_status(self) -> dict[str, Any]:
         age_ms = None
@@ -8782,6 +8849,7 @@ def main() -> int:
     Handler.read_token_env = read_token_env
     Handler.admin_token_env = admin_token_env
     Handler.legacy_token_env = legacy_token_env
+    commander.light_snapshot()
     commander.start_worker()
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
