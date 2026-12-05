@@ -599,11 +599,11 @@
   <dialog id="authDialog" class="dialog auth-dialog">
     <form method="dialog" class="dialog-card auth-card" id="authForm">
       <div class="dialog-head auth-dialog-head"><h3>🔐 Commander API 认证</h3><button id="authClose" type="button" class="dialog-close" aria-label="关闭认证窗口" title="关闭">×</button></div>
-      <p class="hint" id="authHint">此 Commander 要求 Bearer Token。Read 用于日常查看；🛡 Admin 操作可按需临时提权。</p>
+      <p class="hint" id="authHint">仅当服务器显式启用 API 鉴权时才需要 Bearer Token；任一已配置 Token 都是全权限，不再区分 Read / Admin。</p>
       <div class="auth-field">
         <label for="apiTokenInput" class="auth-field-label">API Token</label>
         <div class="auth-token-row">
-          <input id="apiTokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 KSC_READ_TOKEN / KSC_ADMIN_TOKEN">
+          <input id="apiTokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴任一已配置 KSC_*_TOKEN">
           <button id="authTokenToggle" type="button" class="secondary auth-token-toggle" aria-label="显示 Token" title="显示 Token">👁</button>
         </div>
       </div>
@@ -611,7 +611,7 @@
         <input id="rememberApiToken" type="checkbox">
         <span class="auth-remember-copy">
           <strong>在此浏览器记住访问 Token</strong>
-          <small>推荐保存 Read Token；双 Token 模式下 Admin Token 不会写入 localStorage</small>
+          <small>仅在你显式启用 API 鉴权时使用；localhost / VPN 可信区可直接关闭鉴权</small>
         </span>
       </label>
       <div id="authMessage" class="auth-message" aria-live="polite"></div>
