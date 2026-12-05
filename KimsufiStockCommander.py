@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Kimsufi Stock Commander v0.25.2-dev
+Kimsufi Stock Commander v0.25.3-dev
 Windows-first local web dashboard for TheoBrigitte/kimsufi-notifier.
 
 Design goals:
@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
-APP_VERSION = "0.25.2-dev"
+APP_VERSION = "0.25.3-dev"
 CATALOG_OPTION_CACHE_SCHEMA = 2
 DEFAULT_PORT = 8765
 PYTHON_BITS = struct.calcsize("P") * 8
@@ -6564,6 +6564,166 @@ class Commander:
             self.snapshot_cache_at = 0.0
             return self.snapshot_generation
 
+    def core_state_snapshot(self) -> dict[str, Any]:
+        """Fast mutable/runtime state for the high-frequency UI loop."""
+        return self.light_snapshot()
+
+    def eco_catalog_section(self) -> dict[str, Any]:
+        """Eco rows + orderability only; no configuration price expansion."""
+        with self.state_lock:
+            catalog = [dict(x) for x in self.catalog]
+            revision = int(self.snapshot_generation)
+            updated_at = self.catalog_updated_at
+            refreshing = bool(self.catalog_refreshing)
+            error = self.last_catalog_error
+        orderability = {
+            str(row.get("id", "")): self.catalog_row_orderability(row)
+            for row in catalog
+        }
+        return {
+            "version": APP_VERSION,
+            "stateRevision": revision,
+            "catalog": catalog,
+            "orderability": orderability,
+            "runtime": {
+                "catalogUpdatedAt": updated_at,
+                "catalogRefreshing": refreshing,
+                "catalogError": error,
+            },
+        }
+
+    def eco_pricing_section(self) -> dict[str, Any]:
+        """Eco pricing is intentionally independent from catalog/state transport."""
+        with self.state_lock:
+            catalog = [dict(x) for x in self.catalog]
+            targets = {k: dict(v) for k, v in self.targets.items()}
+            revision = int(self.snapshot_generation)
+        orderability: dict[str, Any] = {}
+        period_previews: dict[str, Any] = {}
+        monthly_previews: dict[str, Any] = {}
+        for row in catalog:
+            rid = str(row.get("id", ""))
+            target = targets.get(rid)
+            ord_state = self.catalog_row_orderability(row)
+            orderability[rid] = ord_state
+            duration, mode = self.effective_price_config(target or {})
+            period_previews[rid] = self.estimate_catalog_row_price(
+                row, duration, mode, force_options=False, target=target,
+                orderability_hint=ord_state,
+            )
+            monthly_previews[rid] = self.estimate_catalog_row_price(
+                row, "P1M", "default", force_options=False, target=target,
+                orderability_hint=ord_state,
+            )
+        return {
+            "version": APP_VERSION,
+            "stateRevision": revision,
+            "paymentProfiles": self.payment_profile_snapshot(catalog),
+            "configurationPricePreviews": period_previews,
+            "configurationMonthlyPricePreviews": monthly_previews,
+            "orderability": orderability,
+        }
+
+    def product_catalog_section(self, family: str = "") -> dict[str, Any]:
+        """Independent VPS/Bare Metal/Public Cloud catalog transport."""
+        wanted = str(family or "").strip()
+        families = [wanted] if wanted in {"vps", "baremetalServers", "publicCloud"} else [
+            "vps", "baremetalServers", "publicCloud"
+        ]
+        with self.state_lock:
+            revision = int(self.snapshot_generation)
+            catalogs = {
+                fam: [dict(x) for x in (self.product_catalogs.get(fam, []) or [])]
+                for fam in families
+            }
+            updated = {
+                fam: self.product_catalog_updated_at.get(fam)
+                for fam in families
+            }
+            errors = {
+                fam: self.product_catalog_errors.get(fam, "")
+                for fam in families
+                if self.product_catalog_errors.get(fam)
+            }
+        return {
+            "version": APP_VERSION,
+            "stateRevision": revision,
+            "productCatalogs": catalogs,
+            "runtime": {
+                "productCatalogUpdatedAt": updated,
+                "productCatalogErrors": errors,
+            },
+        }
+
+    def product_pricing_estimates(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Automatically estimate currently rendered VPS/Bare Metal rows.
+
+        Pricing fetch is grouped by product+plan and cached; the table can load
+        independently while this background request is running.
+        """
+        raw_ids = payload.get("ids") if isinstance(payload, dict) else []
+        ids = [str(x) for x in (raw_ids if isinstance(raw_ids, list) else []) if str(x)]
+        ids = list(dict.fromkeys(ids))[:600]
+        if not ids:
+            return {"estimates": {}, "errors": {}}
+
+        row_map: dict[str, dict[str, Any]] = {}
+        with self.state_lock:
+            targets = {k: dict(v) for k, v in self.targets.items()}
+            for fam in ("vps", "baremetalServers"):
+                for row in self.product_catalogs.get(fam, []) or []:
+                    rid = str(row.get("id", ""))
+                    if rid in ids:
+                        row_map[rid] = dict(row)
+
+        plans_by_family: dict[str, set[str]] = {"vps": set(), "baremetalServers": set()}
+        for rid in ids:
+            row = row_map.get(rid)
+            if not row:
+                continue
+            fam = str(row.get("productFamily") or "")
+            if fam in plans_by_family and row.get("planCode"):
+                plans_by_family[fam].add(str(row.get("planCode")))
+
+        errors: dict[str, str] = {}
+        for fam, plans in plans_by_family.items():
+            if not plans:
+                continue
+            for plan, error in self.refresh_public_product_pricing(
+                fam, sorted(plans), force=False
+            ).items():
+                errors[f"{fam}|{plan}"] = error
+
+        estimates: dict[str, Any] = {}
+        for rid in ids:
+            row = row_map.get(rid)
+            if not row:
+                continue
+            fam = str(row.get("productFamily") or "")
+            target = targets.get(rid) or {}
+            duration, mode = self.effective_price_config(target)
+            try:
+                if fam == "vps":
+                    estimate = self.estimate_product_checkout(
+                        "vps", str(row.get("planCode", "")), duration, mode, force=False
+                    )
+                elif fam == "baremetalServers":
+                    estimate = self._estimate_baremetal_checkout(
+                        row, duration, mode, force=False
+                    )
+                else:
+                    continue
+            except Exception as e:
+                estimate = {
+                    "complete": False, "reason": str(e), "amount": None,
+                    "currency": "", "options": [],
+                }
+            estimate = dict(estimate)
+            estimate["duration"] = duration
+            estimate["mode"] = mode
+            estimates[rid] = estimate
+        return {"estimates": estimates, "errors": errors}
+
     def _build_snapshot(self) -> dict[str, Any]:
         started = time.monotonic()
         ok, missing = self.auth_ready()
@@ -8116,13 +8276,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self.auth_enabled:
             return "admin"
         presented = self._presented_bearer_token()
-        # Admin is tested first deliberately.  Equal read/admin tokens are rejected
-        # at startup, but this ordering also preserves legacy single-token semantics.
-        if self._token_matches(presented, self.admin_token):
-            return "admin"
-        if self._token_matches(presented, self.read_token):
-            return "read"
-        if self._token_matches(presented, self.legacy_token):
+        # Trusted-zone rule: application auth is a single optional boundary, not
+        # a second RBAC hierarchy. Any configured API credential grants the same
+        # full-control role; localhost/VPN deployments normally disable auth.
+        if any(self._token_matches(presented, token) for token in (
+            self.admin_token, self.read_token, self.legacy_token
+        )):
             return "admin"
         return ""
 
@@ -8309,6 +8468,10 @@ class Handler(BaseHTTPRequestHandler):
 
         get_caps = {
             "/api/state": "state:read",
+            "/api/state/core": "state:read",
+            "/api/catalog/eco": "state:read",
+            "/api/catalog/products": "state:read",
+            "/api/pricing/eco": "pricing:read",
             "/api/notifications": "notifications:read",
             "/api/analytics": "analytics:read",
             "/api/analytics/export": "analytics:read",
@@ -8327,6 +8490,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.commander._mark_memory_fault(e, "HTTP /api/state")
                 gc.collect()
                 self._send_memory_pressure("/api/state")
+            return
+        if p.path == "/api/state/core":
+            self._send_json(self.commander.core_state_snapshot())
+            return
+        if p.path == "/api/catalog/eco":
+            self._send_json(self.commander.eco_catalog_section())
+            return
+        if p.path == "/api/catalog/products":
+            qs = parse_qs(p.query or "")
+            family = str((qs.get("family") or [""])[0])
+            self._send_json(self.commander.product_catalog_section(family))
+            return
+        if p.path == "/api/pricing/eco":
+            self._send_json(self.commander.eco_pricing_section())
             return
         if p.path == "/api/notifications":
             self._send_json({"notifications": list(reversed(self.commander.notification_history[-50:]))})
@@ -8383,6 +8560,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/prices/scan": "pricing:scan",
                     "/api/prices/config-scan": "pricing:scan",
                     "/api/pricing/diagnostics": "pricing:read",
+                    "/api/pricing/products": "pricing:read",
                     "/api/diagnostics/eco-compat": "pricing:read",
                     "/api/diagnostics/public-cloud-compat": "pricing:read",
                     "/api/target/clear-review": "orders:control",
@@ -8425,6 +8603,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(self.commander.scan_configuration_prices(force=bool(payload.get("force", True))))
             elif p.path == "/api/pricing/diagnostics":
                 self._send_json(self.commander.pricing_diagnostics(str(payload.get("id", "")), force=bool(payload.get("force", False))))
+            elif p.path == "/api/pricing/products":
+                self._send_json(self.commander.product_pricing_estimates(payload))
             elif p.path == "/api/diagnostics/eco-compat":
                 raw_categories = payload.get("categories")
                 categories = raw_categories if isinstance(raw_categories, list) else None
@@ -8518,46 +8698,26 @@ def main() -> int:
         return True
 
     if auth_enabled:
-        # Trust-boundary fallback chain:
-        #
-        # 1. An explicit Admin token is the only thing that enables privilege
-        #    separation.  Read uses KSC_READ_TOKEN, falling back to KSC_API_TOKEN.
-        # 2. Without an Admin token, the Read token (or legacy API token fallback)
-        #    is the single full-control token.  There is no artificial read-only
-        #    mode with nowhere to elevate to.
-        # 3. With no token configured at all, authentication is disabled and the
-        #    trusted deployment receives full access by default.
-        if configured_admin_token:
-            effective_read_token = configured_read_token or configured_legacy_token
-            effective_read_env = read_token_env if configured_read_token else legacy_token_env
-            if not validate_configured_token(admin_token_env, configured_admin_token):
+        # Trusted-zone rule: there is no application-level Read/Admin ladder.
+        # authEnabled=false means no app token at all. If auth is explicitly
+        # enabled, every configured token name is accepted as the same
+        # full-control credential boundary for backward compatibility.
+        configured = [
+            (read_token_env, configured_read_token),
+            (admin_token_env, configured_admin_token),
+            (legacy_token_env, configured_legacy_token),
+        ]
+        for env_name, token in configured:
+            if token and not validate_configured_token(env_name, token):
                 return 3
-            if effective_read_token and not validate_configured_token(effective_read_env, effective_read_token):
-                return 3
-
-            if effective_read_token and hmac.compare_digest(
-                effective_read_token.encode("utf-8"), configured_admin_token.encode("utf-8")
-            ):
-                # Two names pointing at the same credential are functionally one
-                # full-control token; collapse the fake split instead of rejecting
-                # startup or pretending the same secret has two privilege levels.
-                legacy_token = configured_admin_token
-                auth_mode = "legacy-single"
-            else:
-                read_token = effective_read_token
-                admin_token = configured_admin_token
-                auth_mode = "read-admin" if effective_read_token else "admin-only"
+        if not any(token for _, token in configured):
+            auth_enabled = False
+            auth_mode = "disabled"
         else:
-            full_token = configured_read_token or configured_legacy_token
-            full_token_env = read_token_env if configured_read_token else legacy_token_env
-            if full_token:
-                if not validate_configured_token(full_token_env, full_token):
-                    return 3
-                legacy_token = full_token
-                auth_mode = "legacy-single"
-            else:
-                auth_enabled = False
-                auth_mode = "disabled"
+            read_token = configured_read_token
+            admin_token = configured_admin_token
+            legacy_token = configured_legacy_token
+            auth_mode = "single-full-control"
 
     # Hold both a folder-local lock and a per-user global lock for the full
     # process lifetime.  The global lock prevents two v0.18+ copies extracted in
