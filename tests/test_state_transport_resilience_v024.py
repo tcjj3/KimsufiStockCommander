@@ -14,7 +14,12 @@ assert "r.json().catch(()=>({}))" not in js
 assert "return {ok:false,error:e,status:r.status}" in js
 assert "assertStatePayload" in js
 assert "状态接口响应缺少 settings" in js
-assert "const stateTimeoutMs=useLight?12000:30000;" in js
+assert "api('/api/state/core'" in js
+assert "api('/api/catalog/eco'" in js
+assert "/api/catalog/products?family=" in js
+assert "api('/api/pricing/eco'" in js
+assert "api('/api/pricing/products'" in js
+assert "api('/api/state','GET'" not in js
 assert "if(!d?.runtime||!d?.settings)return;" in js
 assert "product_catalog_snapshot = dict(self.product_catalogs)" in py
 assert "atomic_write_json(self.product_catalog_path, product_catalog_snapshot)" in py
@@ -36,4 +41,4 @@ with tempfile.TemporaryDirectory() as td:
     assert snap["light"] is True
     assert snap["runtime"]["knownDatacenters"] == ["bhs","gra","waw"]
 
-print("v0.24 state transport abort resilience regression: OK")
+print("v0.25.3 split state transport regression: OK")
