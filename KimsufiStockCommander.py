@@ -6733,9 +6733,11 @@ class Commander:
         wanted_ids = set(ids)
         with self.state_lock:
             targets = {k: dict(v) for k, v in self.targets.items()}
+            enabled_families = set(normalize_product_families(self.settings.get("productFamilies")))
             product_refs = {
                 fam: self.product_catalogs.get(fam, []) or []
                 for fam in ("vps", "baremetalServers")
+                if fam in enabled_families
             }
         for fam, rows in product_refs.items():
             for row in rows:
