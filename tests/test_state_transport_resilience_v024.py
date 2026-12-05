@@ -1,6 +1,8 @@
 from pathlib import Path
 import importlib.util
 import sys
+import threading
+import time
 
 root=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location("ksc_state_transport_v024",root/"KimsufiStockCommander.py")
@@ -41,4 +43,19 @@ with tempfile.TemporaryDirectory() as td:
     assert snap["light"] is True
     assert snap["runtime"]["knownDatacenters"] == ["bhs","gra","waw"]
 
-print("v0.25.3 split state transport regression: OK")
+    # Once prewarmed, core state must never queue behind a long state_lock owner.
+    locked=threading.Event(); release=threading.Event()
+    def hold_state_lock():
+        with commander.state_lock:
+            locked.set()
+            release.wait(2)
+    t=threading.Thread(target=hold_state_lock,daemon=True);t.start();assert locked.wait(1)
+    started=time.monotonic()
+    stale=commander.light_snapshot()
+    elapsed=time.monotonic()-started
+    release.set();t.join(timeout=1)
+    assert elapsed < 0.25, elapsed
+    assert stale["runtime"]["coreStateStale"] is True
+    assert stale["runtime"]["coreStateContention"] is True
+
+print("v0.25.4 non-blocking core state transport regression: OK")
