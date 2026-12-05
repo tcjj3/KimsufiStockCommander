@@ -6653,8 +6653,8 @@ class Commander:
         ]
         with self.state_lock:
             revision = int(self.snapshot_generation)
-            catalogs = {
-                fam: [dict(x) for x in (self.product_catalogs.get(fam, []) or [])]
+            refs = {
+                fam: self.product_catalogs.get(fam, []) or []
                 for fam in families
             }
             updated = {
@@ -6666,6 +6666,13 @@ class Commander:
                 for fam in families
                 if self.product_catalog_errors.get(fam)
             }
+        # Product catalog lists are replaced wholesale by refresh; copy the
+        # potentially huge Bare Metal rows outside state_lock so core polling
+        # and settings writes stay responsive while this section serializes.
+        catalogs = {
+            fam: [dict(x) for x in refs[fam]]
+            for fam in families
+        }
         return {
             "version": APP_VERSION,
             "stateRevision": revision,
@@ -6689,13 +6696,18 @@ class Commander:
             return {"estimates": {}, "errors": {}}
 
         row_map: dict[str, dict[str, Any]] = {}
+        wanted_ids = set(ids)
         with self.state_lock:
             targets = {k: dict(v) for k, v in self.targets.items()}
-            for fam in ("vps", "baremetalServers"):
-                for row in self.product_catalogs.get(fam, []) or []:
-                    rid = str(row.get("id", ""))
-                    if rid in ids:
-                        row_map[rid] = dict(row)
+            product_refs = {
+                fam: self.product_catalogs.get(fam, []) or []
+                for fam in ("vps", "baremetalServers")
+            }
+        for fam, rows in product_refs.items():
+            for row in rows:
+                rid = str(row.get("id", ""))
+                if rid in wanted_ids:
+                    row_map[rid] = dict(row)
 
         plans_by_family: dict[str, set[str]] = {"vps": set(), "baremetalServers": set()}
         for rid in ids:
