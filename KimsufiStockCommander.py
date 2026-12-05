@@ -3739,6 +3739,7 @@ class Commander:
         if not plans:
             return {}
         errors: dict[str, str] = {}
+
         if self.demo:
             with self.state_lock:
                 for plan in plans:
@@ -3746,10 +3747,13 @@ class Commander:
                     data["productFamily"] = product
                     self.ovh_pricing_cache[self._ovh_pricing_cache_key(plan, product)] = data
                     self.price_cache[self._price_cache_key(plan, product)] = {
-                        "planCode": plan, "productFamily": product, "updatedAt": data["updatedAt"], "prices": data["prices"], "source": "ovh-public-demo"
+                        "planCode": plan, "productFamily": product, "updatedAt": data["updatedAt"],
+                        "prices": data["prices"], "source": "ovh-public-demo",
                     }
-                atomic_write_json(self.ovh_pricing_cache_path, self.ovh_pricing_cache)
-                atomic_write_json(self.price_cache_path, self.price_cache)
+                ovh_snapshot = dict(self.ovh_pricing_cache)
+                price_snapshot = dict(self.price_cache)
+            atomic_write_json(self.ovh_pricing_cache_path, ovh_snapshot)
+            atomic_write_json(self.price_cache_path, price_snapshot)
             return errors
 
         if not force:
@@ -3757,20 +3761,34 @@ class Commander:
             if not plans:
                 return errors
 
-        cart_id = self._create_public_pricing_cart()
+        # Background/automatic pricing is best-effort. A cart creation timeout
+        # must be returned as per-plan pricing errors, not promoted to an HTTP
+        # 500 that also floods errors.log with a traceback.
+        try:
+            cart_id = self._create_public_pricing_cart()
+        except Exception as e:
+            msg = str(e)
+            return {plan: msg for plan in plans}
+
         try:
             workers = max(1, min(4, int(self.settings.get("catalogWorkers", 4))))
 
             def fetch_plan(plan: str) -> tuple[str, dict[str, Any]]:
-                base_raw = self._ovh_public_json("GET", f"/order/cart/{cart_id}/{product}", query={"planCode": plan})
-                options_raw = self._ovh_public_json("GET", f"/order/cart/{cart_id}/{product}/options", query={"planCode": plan})
+                base_raw = self._ovh_public_json(
+                    "GET", f"/order/cart/{cart_id}/{product}",
+                    query={"planCode": plan}, timeout=20,
+                )
+                options_raw = self._ovh_public_json(
+                    "GET", f"/order/cart/{cart_id}/{product}/options",
+                    query={"planCode": plan}, timeout=20,
+                )
                 base_prices = self._normalize_public_base_prices(base_raw, plan)
                 options = self._normalize_public_options(options_raw)
                 if not base_prices:
                     raise ValueError(f"OVH /{product} returned no usable plan prices")
                 return plan, {
-                    "planCode": plan, "productFamily": product, "updatedAt": now_iso(), "prices": base_prices,
-                    "options": options, "source": "ovh-public-cart-api",
+                    "planCode": plan, "productFamily": product, "updatedAt": now_iso(),
+                    "prices": base_prices, "options": options, "source": "ovh-public-cart-api",
                 }
 
             fetched: dict[str, dict[str, Any]] = {}
@@ -3783,15 +3801,20 @@ class Commander:
                         fetched[got_plan] = data
                     except Exception as e:
                         errors[plan] = str(e)
-            with self.state_lock:
-                for plan, data in fetched.items():
-                    self.ovh_pricing_cache[self._ovh_pricing_cache_key(plan, product)] = data
-                    self.price_cache[self._price_cache_key(plan, product)] = {
-                        "planCode": plan, "productFamily": product, "updatedAt": data["updatedAt"],
-                        "prices": data["prices"], "source": "ovh-public-cart-api",
-                    }
-                atomic_write_json(self.ovh_pricing_cache_path, self.ovh_pricing_cache)
-                atomic_write_json(self.price_cache_path, self.price_cache)
+
+            if fetched:
+                with self.state_lock:
+                    for plan, data in fetched.items():
+                        self.ovh_pricing_cache[self._ovh_pricing_cache_key(plan, product)] = data
+                        self.price_cache[self._price_cache_key(plan, product)] = {
+                            "planCode": plan, "productFamily": product, "updatedAt": data["updatedAt"],
+                            "prices": data["prices"], "source": "ovh-public-cart-api",
+                        }
+                    # Copy references under the lock, serialize/write outside it.
+                    ovh_snapshot = dict(self.ovh_pricing_cache)
+                    price_snapshot = dict(self.price_cache)
+                atomic_write_json(self.ovh_pricing_cache_path, ovh_snapshot)
+                atomic_write_json(self.price_cache_path, price_snapshot)
         finally:
             self._delete_public_pricing_cart(cart_id)
         return errors
