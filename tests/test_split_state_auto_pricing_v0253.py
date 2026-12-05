@@ -72,9 +72,12 @@ with tempfile.TemporaryDirectory() as td:
     assert any(x[0] == "baremetalServers" for x in calls)
 
     # A background cart-creation failure is data, not an HTTP-500-worthy exception.
-    c.demo = False
-    c._create_public_pricing_cart = lambda: (_ for _ in ()).throw(RuntimeError("simulated cart timeout"))
-    errs = c.refresh_public_product_pricing("vps", ["vps-new"], force=False)
+    fail_root = app_root / "pricing-failure"
+    fail_root.mkdir()
+    (fail_root / "ui").mkdir()
+    c_fail = Commander(fail_root, demo=False)
+    c_fail._create_public_pricing_cart = lambda: (_ for _ in ()).throw(RuntimeError("simulated cart timeout"))
+    errs = c_fail.refresh_public_product_pricing("vps", ["vps-new"], force=False)
     assert "vps-new" in errs and "simulated cart timeout" in errs["vps-new"]
 
 js = (root / "ui" / "app.js").read_text(encoding="utf-8")
