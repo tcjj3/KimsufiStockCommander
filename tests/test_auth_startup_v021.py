@@ -69,7 +69,7 @@ def main():
         try:
             assert h['authRequired'] is True,h
             c,a=request(base+'/api/auth/check',token)
-            assert c==200 and a['role']=='admin' and a['adminAvailable'] is True and a['authMode']=='legacy-single',a
+            assert c==200 and a['role']=='admin' and a['adminAvailable'] is True and a['authMode']=='single-full-control',a
             c,w=request(base+'/api/settings',token,'POST',{'country':'IE'});assert c==200,w
         finally:stop(proc)
 
@@ -79,19 +79,19 @@ def main():
         token='L'*32;proc,base,h=start_case(td,{'KSC_API_TOKEN':token})
         try:
             c,a=request(base+'/api/auth/check',token)
-            assert c==200 and a['role']=='admin' and a['authMode']=='legacy-single',a
+            assert c==200 and a['role']=='admin' and a['authMode']=='single-full-control',a
             c,w=request(base+'/api/settings',token,'POST',{'country':'IE'});assert c==200,w
         finally:stop(proc)
 
-    # Admin present enables the only real split. If Read is missing, API token
-    # is the Read credential and Admin remains the elevation credential.
+    # Multiple configured token names are aliases for the same full-control
+    # boundary; there is no application-level Read/Admin elevation ladder.
     with tempfile.TemporaryDirectory() as td:
         read='L'*32;admin='A'*32;proc,base,h=start_case(td,{'KSC_API_TOKEN':read,'KSC_ADMIN_TOKEN':admin})
         try:
             c,a=request(base+'/api/auth/check',read)
-            assert c==200 and a['role']=='read' and a['adminAvailable'] is True and a['authMode']=='read-admin',a
+            assert c==200 and a['role']=='admin' and a['adminAvailable'] is True and a['authMode']=='single-full-control',a
             c,e=request(base+'/api/settings',read,'POST',{'country':'IE'})
-            assert c==403 and e['error']=='admin_required' and e['adminAvailable'] is True,e
+            assert c==200,e
             c,a2=request(base+'/api/auth/check',admin);assert c==200 and a2['role']=='admin',a2
             c,w=request(base+'/api/settings',admin,'POST',{'country':'IE'});assert c==200,w
         finally:stop(proc)
@@ -102,9 +102,9 @@ def main():
         token='S'*32;proc,base,h=start_case(td,{'KSC_READ_TOKEN':token,'KSC_ADMIN_TOKEN':token})
         try:
             c,a=request(base+'/api/auth/check',token)
-            assert c==200 and a['role']=='admin' and a['authMode']=='legacy-single',a
+            assert c==200 and a['role']=='admin' and a['authMode']=='single-full-control',a
         finally:stop(proc)
 
-    print('v0.21 auth fallback/full-access integration: OK')
+    print('v0.25.3 auth single-boundary integration: OK')
 
 if __name__=='__main__':main()
