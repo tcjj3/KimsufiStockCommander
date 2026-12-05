@@ -1581,7 +1581,9 @@ async function refreshProductPricingEstimates(){
   if(state.ui.productPricingRefresh)return state.ui.productPricingRefresh;
   if(!state.data)return null;
   const rows=[];
+  const enabled=new Set(state.data?.settings?.productFamilies||['eco']);
   for(const fam of ['vps','baremetalServers']){
+    if(!enabled.has(fam))continue;
     for(const row of (state.data.productCatalogs?.[fam]||[]))rows.push(row);
   }
   const ids=rows.slice(0,600).map(x=>x.id).filter(Boolean);
