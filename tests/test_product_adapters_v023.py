@@ -111,6 +111,7 @@ with tempfile.TemporaryDirectory() as td:
     assert not any("/order/cart/" in path for _, path, _ in calls)
     assert any(path == "/v1/vps/order/rule/datacenter/aggregated" for _, path, _ in calls)
     assert not any(path == "/v1/vps/order/rule/datacenter" for _, path, _ in calls)
+    assert sum(1 for _, path, _ in calls if path == "/dedicated/server/datacenter/availabilities") == 1
     assert len(c.product_catalogs["baremetalServers"]) == 1
     assert c.product_catalogs["baremetalServers"][0]["range"] == "Scale"
     assert c.product_catalogs["baremetalServers"][0]["status"] == "in_stock"
