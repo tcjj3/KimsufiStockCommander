@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.25.3-dev
+
+Split UI transport, automatic product pricing, and trusted-zone auth simplification.
+
+Highlights:
+
+- replace the browser's monolithic `/api/state` dependency with independent async section APIs for core state, Eco catalog, Eco pricing, and each VPS/Bare Metal/Public Cloud catalog;
+- keep the high-frequency loop on `/api/state/core` only, so a large Bare Metal catalog or pricing rebuild no longer blocks the whole page;
+- automatically estimate visible VPS/Bare Metal period pricing in the background through a read-only batched pricing API; no manual estimate click is required;
+- cache stock-history episode reconstruction and refresh analytics immediately on history changes plus a low-frequency 60s timer instead of rescanning every 15s;
+- collapse application authentication to one optional full-control token boundary: any configured `KSC_*_TOKEN` is full-control, and no token means no application auth;
+- remove Read→Admin elevation prompts from normal operation and prevent Enter in the legacy dialog from silently closing it;
+- preserve the old `/api/state` endpoint for compatibility, but the current browser no longer calls it.
+
 ## v0.25.2-dev
 
 Product-view field alignment.
