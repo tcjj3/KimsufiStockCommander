@@ -93,7 +93,7 @@ function renderAuthDialogState(message=''){
   }
   if(remember){
     remember.checked=!!localStorage.getItem('kscReadToken')||!!localStorage.getItem('kscApiToken');
-    remember.closest('.auth-remember').hidden=(role==='admin'&&state.auth.authMode!=='legacy-single');
+    remember.closest('.auth-remember').hidden=false;
   }
   if(elevate)elevate.hidden=!(authenticated&&role==='read'&&state.auth.adminAvailable);
   if(down)down.hidden=!(authenticated&&role==='admin'&&!!state.auth.baseToken&&state.auth.adminToken!==state.auth.baseToken);
@@ -160,9 +160,10 @@ function applyValidatedIdentity(token,data,{remember=false,source='manual'}={}){
     state.auth.baseToken=token;state.auth.adminToken='';setAdminSessionToken('');
     if(source==='manual'||source==='legacy-migration')setStoredReadToken(token,remember);
   }else{
-    if(data.authMode==='legacy-single'){
+    if(data.authMode==='single-full-control'||data.authMode==='legacy-single'){
       state.auth.baseToken=token;state.auth.adminToken=token;
-      if(source==='manual')setStoredLegacyToken(token,remember);
+      setAdminSessionToken('');
+      if(source==='manual'||source==='legacy-migration')setStoredReadToken(token,remember);
     }else{
       state.auth.adminToken=token;setAdminSessionToken(token);
       if(source==='legacy-migration')clearLegacyToken();
@@ -1556,10 +1557,9 @@ async function refreshOneProductCatalog(family){
       ...(state.data.runtime.productCatalogUpdatedAt||{}),
       ...(r.runtime?.productCatalogUpdatedAt||{})
     };
-    state.data.runtime.productCatalogErrors={
-      ...(state.data.runtime.productCatalogErrors||{}),
-      ...(r.runtime?.productCatalogErrors||{})
-    };
+    state.data.runtime.productCatalogErrors={...(state.data.runtime.productCatalogErrors||{})};
+    if(r.runtime?.productCatalogErrors?.[family])state.data.runtime.productCatalogErrors[family]=r.runtime.productCatalogErrors[family];
+    else delete state.data.runtime.productCatalogErrors[family];
     renderProductCatalogs();return r;
   }catch(e){toast(`${productFamilyLabels[family]||family} 目录读取失败：${e.message}`);return null}
 }
