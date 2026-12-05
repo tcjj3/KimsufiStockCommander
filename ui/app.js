@@ -108,7 +108,7 @@ function updateAuthUi(){
   const b=$('#authStatusBtn'); if(!b)return;
   b.classList.remove('auth-ok','auth-bad','auth-read','auth-admin');
   if(state.auth.required===false){b.textContent='🔓 API 鉴权未启用';b.classList.add('auth-ok');updateAdminControlMarkers();return}
-  if(state.auth.role==='admin'){b.textContent=state.auth.authMode==='legacy-single'?'🛡 全权限':'🛡 Admin · 本次会话';b.classList.add('auth-ok','auth-admin')}
+  if(state.auth.role==='admin'){b.textContent='🔓 API 全权限';b.classList.add('auth-ok','auth-admin')}
   else if(state.auth.role==='read'){b.textContent='👁 Read';b.classList.add('auth-ok','auth-read')}
   else{b.textContent='🔒 API 未认证';b.classList.add('auth-bad')}
   updateAdminControlMarkers();
@@ -256,8 +256,7 @@ async function requestAdminAuthorization(path,capability,action=''){
       updateAuthUi();return {token:effectiveApiToken(),session:true};
     }
   }catch(e){}
-  if(!state.auth.adminAvailable)throw new Error('当前服务器未提供可用的操作凭证。');
-  return await showAdminDialog(action||adminActionLabel(path),capability);
+  throw new Error('服务器仍处于旧版 Read/Admin 分级模式；请重启到当前 Commander 后再操作。');
 }
 async function api(path, method='GET', body=null, timeoutMs=30000, options={}){
   if(state.auth.required&&!state.auth.authenticated)await beginAuthWait();
@@ -1610,6 +1609,7 @@ async function refreshState(rebuild=true,forceSettings=false){
       const previous=state.data;
       const prevCatalogAt=previous?.runtime?.catalogUpdatedAt||'';
       const prevProducts=JSON.stringify(previous?.runtime?.productCatalogUpdatedAt||{});
+      const prevOrderDefaults=JSON.stringify(previous?.settings?.orderDefaults||{});
       const core=assertStatePayload(await api('/api/state/core','GET',null,12000),{light:true});
       const fresh=ensureSectionDefaults(previous?{
         ...previous,...core,
@@ -1627,11 +1627,13 @@ async function refreshState(rebuild=true,forceSettings=false){
       renderStatus();renderSettings(forceSettings);renderTable();renderProductCatalogs();
       const ecoChanged=(core.runtime?.catalogUpdatedAt||'')!==prevCatalogAt;
       const productsChanged=JSON.stringify(core.runtime?.productCatalogUpdatedAt||{})!==prevProducts;
-      if(rebuild||!previous||ecoChanged){
+      const pricingPolicyChanged=JSON.stringify(core.settings?.orderDefaults||{})!==prevOrderDefaults;
+      if(rebuild||!previous||ecoChanged||pricingPolicyChanged){
         void refreshEcoCatalogSection();
         void refreshEcoPricingSection();
       }
       if(rebuild||!previous||productsChanged)void refreshProductCatalogSections();
+      else if(pricingPolicyChanged)void refreshProductPricingEstimates();
       if(state.data.runtime.catalogError)toast('目录错误：'+state.data.runtime.catalogError);
       return fresh;
     }catch(e){
