@@ -760,6 +760,9 @@ class Commander:
         self.stock_history_lock = threading.Lock()
         self._stock_history_cache_key: tuple[int, int] | None = None
         self._stock_history_cache: list[dict[str, Any]] = []
+        self._stock_episode_cache_key: tuple[int, int] | None = None
+        self._stock_episode_cache: list[dict[str, Any]] = []
+        self.analytics_cache_lock = threading.Lock()
         self.started_at = now_iso()
         self.catalog_updated_at: str | None = None
 
@@ -1129,6 +1132,7 @@ class Commander:
                 with self.stock_history_path.open("a", encoding="utf-8") as f:
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 self._stock_history_cache_key = None
+                self._stock_episode_cache_key = None
         except Exception as e:
             self.log_error(f"stock session marker: {e}")
 
@@ -1188,6 +1192,24 @@ class Commander:
             self._stock_history_cache_key = key
             self._stock_history_cache = out
             return self._stock_history_cache
+
+    def _stock_episodes(self) -> list[dict[str, Any]]:
+        """Cache the expensive history->episode reconstruction by file identity."""
+        records = self._read_stock_history()
+        key = self._stock_history_cache_key
+        if key is not None and self._stock_episode_cache_key == key:
+            return self._stock_episode_cache
+        with self.analytics_cache_lock:
+            key = self._stock_history_cache_key
+            if key is not None and self._stock_episode_cache_key == key:
+                return self._stock_episode_cache
+            episodes = build_stock_episodes(records)
+            # A concurrent append invalidates the key; never publish the rebuilt
+            # episodes under a newer file identity.
+            if key is not None and key == self._stock_history_cache_key:
+                self._stock_episode_cache_key = key
+                self._stock_episode_cache = episodes
+            return episodes
 
     def _analytics_target_label(self, target_id: str) -> str:
         with self.state_lock:
@@ -1259,8 +1281,7 @@ class Commander:
         return out
 
     def stock_analytics(self, target_id: str = "", lookback_days: int = 30) -> dict[str, Any]:
-        records = self._read_stock_history()
-        episodes = build_stock_episodes(records)
+        episodes = self._stock_episodes()
         now_epoch = time.time()
         cutoff = None if lookback_days <= 0 else now_epoch - lookback_days * 86400
 
@@ -1397,7 +1418,7 @@ class Commander:
         now_epoch = time.time()
         cutoff = None if lookback_days <= 0 else now_epoch - lookback_days * 86400
         episodes = [
-            e for e in build_stock_episodes(self._read_stock_history())
+            e for e in self._stock_episodes()
             if e.get("targetId") == target_id
             and e.get("closed")
             and e.get("observedSeconds") is not None
@@ -1539,7 +1560,7 @@ class Commander:
 
         now_epoch = time.time()
         cutoff = None if lookback_days <= 0 else now_epoch - lookback_days * 86400
-        all_eps = build_stock_episodes(self._read_stock_history())
+        all_eps = self._stock_episodes()
         episodes_by_target: dict[str, list[dict[str, Any]]] = {}
         for tid in target_states:
             eps = [
@@ -1716,7 +1737,7 @@ class Commander:
 
         now_epoch = time.time()
         cutoff = None if lookback_days <= 0 else now_epoch - lookback_days * 86400
-        all_eps = build_stock_episodes(self._read_stock_history())
+        all_eps = self._stock_episodes()
         episodes_by_target: dict[str, list[dict[str, Any]]] = {}
         for tid in target_states:
             episodes_by_target[tid] = [
@@ -2098,7 +2119,7 @@ class Commander:
         }
 
     def export_stock_analytics_csv(self, target_id: str = "", lookback_days: int = 30) -> str:
-        episodes = build_stock_episodes(self._read_stock_history())
+        episodes = self._stock_episodes()
         now_epoch = time.time()
         cutoff = None if lookback_days <= 0 else now_epoch - lookback_days * 86400
         selected = [
