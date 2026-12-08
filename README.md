@@ -1,9 +1,27 @@
-# Kimsufi Stock Commander v0.25.7-dev
+# Kimsufi Stock Commander v0.25.8-dev
 
 这是基于原来的 `watch-kimsufi-autoorder-P1Y.ps1` 持续演化的本地可视化控制台。
 
 > 稳定 Release：**v0.21.11**  
-> 当前 main 开发线：**v0.25.7-dev**
+> 当前 main 开发线：**v0.25.8-dev**
+
+## v0.25.8-dev：历史事故回收 / REVIEW 结算 / 持久化安全
+
+这一开发线把原始 watcher 到 v0.25.x 实际发生过的故障重新映射为可执行回归，而不是只保留“修过”的记忆。
+
+当前新增/强化的不变量包括：
+
+- success receipt / active / REVIEW 安全文件使用原子发布，避免崩溃留下“文件名像成功、内容却只写了一半”的证据；
+- success receipt 只有通过历史兼容完整性校验后才计入数量和预算；旧版 malformed receipt 会强制进入 REVIEW，并关闭目标与全局 AutoOrder；
+- REVIEW 不再有一个含糊的“清除”动作：必须明确选择 **确认未成交** 或 **确认已成交**；
+- “确认已成交”若缺少 durable success receipt，会先从 surviving active marker 重建人工确认 receipt、预算 ledger 与 completedQty，全部持久化成功后才解除锁；
+- budget ledger 写入/重建采用 copy-on-write，磁盘失败不会留下 RAM-only 的“幽灵已记账”；
+- 重启恢复 active/REVIEW 时立即关闭全局 AutoOrder；有效 receipt 达到 desiredQty 时立即收敛到 `quota_reached`；
+- 可证明发生在 checkout 之前的本地失败（active marker、pre-run audit log、CLI spawn）不会伪造金融 REVIEW；无法证明交易未开始的异常继续保留 active 并进入 REVIEW；
+- 价格链明确钉住 exact duration/mode、mandatory option family、未知配置月价 + cap；库存链明确钉住 delayed 72H ≠ immediate stock、aggregate API 不得退化成请求风暴；
+- CI 除了逐文件执行回归外，还会自动发现并执行所有零参数 `test_*` 函数，防止“测试写了但实际上没跑”。
+
+完整历史事故映射见 `REGRESSION_INCIDENTS.md`.
 
 ## v0.25.7-dev：回归收口 / 单 Token / 价格降级展示
 
@@ -381,13 +399,14 @@ autoPay = true
 
 ## REVIEW
 
-REVIEW 不能自动解除。
+REVIEW 不能自动猜测或自动解除。它表示 Commander 无法从本地证据确定某次交易最终是否成交；进入或恢复 REVIEW 时，**全局 AutoOrder 会解除武装**，但库存监控仍继续。
 
-你需要：
-1. 登录 OVH / Kimsufi 核查是否已经产生订单/支付；
-2. 打开 `data/orders.log` 看最后输出；
-3. 确认不会重复购买；
-4. 在 UI 的目标“设置”里点击“清除 REVIEW”。
+你需要先登录 OVH / Kimsufi 核查订单与付款，然后在目标“审核 / 设置”里明确选择一种结论：
+
+- **确认未成交 · 解除 REVIEW**：本次模糊尝试没有产生新的订单/付款。Commander 不会凭空创建 success receipt；若本地已经存在完整 durable success evidence，仍会按事实补齐 completedQty / 预算；
+- **确认已成交 · 登记并解除 REVIEW**：本次确实成交。若正常 success receipt 没能写完整，Commander 会先依据 surviving active marker 建立人工确认 receipt、预算 ledger 和 completedQty；这些状态全部持久化成功后才删除 REVIEW/active。
+
+对于旧版本可能留下的半截 `*-success-*.txt`，v0.25.8 不会仅凭文件名当作成功。异常 receipt 会保留并进入 REVIEW；人工结算后旧文件以 `.invalid` 形式隔离留证。
 
 ## 数据目录
 
@@ -435,7 +454,7 @@ legacy/watch-kimsufi-autoorder-P1Y.ps1
 - `AVAILABLE`：监控目标从缺货变成有货
 - `DC_CHANGE`：有货机房集合变化
 - `ORDER_SUCCESS`：明确出现 `order completed:`
-- `ORDER_REVIEW`：订单结果不明确，冻结该目标自动重试
+- `ORDER_REVIEW`：订单结果不明确；目标进入持久 REVIEW，并解除全局 AutoOrder 武装
 - `BUDGET_BLOCKED`：预算闸门阻止下单
 - `PRICE_BLOCKED`：付款周期/模式不受该 Plan 支持
 - `CREDENTIALS_MISSING`：已武装目标有货，但 OVH API 环境变量不完整
