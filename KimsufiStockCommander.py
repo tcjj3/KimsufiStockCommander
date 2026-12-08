@@ -554,12 +554,30 @@ def now_iso() -> str:
 
 
 def durable_write_text(path: Path, text: str) -> None:
-    """Write a small safety marker/receipt and fsync it before returning."""
+    """Atomically publish a small safety marker/receipt after fsync.
+
+    Safety files are logical records, not append streams. Writing directly to the
+    final path leaves a crash window where a truncated success receipt exists and
+    is later counted as durable quota while lacking the fields needed to rebuild
+    financial accounting. Publish through a same-directory unique temporary file
+    so readers see either the previous complete record or the new complete record.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
+    tmp = path.with_name(
+        f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}"
+    )
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
 
 
 def atomic_write_json(path: Path, obj: Any) -> None:
