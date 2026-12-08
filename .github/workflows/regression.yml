@@ -2,9 +2,11 @@ name: regression
 
 on:
   push:
-    branches:
-      - fix/regression-sweep-20261208
   pull_request:
+
+concurrency:
+  group: regression-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   windows-regression:
