@@ -394,9 +394,14 @@ function Dispatch-HttpCompletion($Op, $Result) {
             $status = [int]$Result.StatusCode
             $kind = if ($null -ne $Result.PSObject.Properties['FailureKind']) { [string]$Result.FailureKind } else { "" }
 
-            if ($status -eq 401 -or $status -eq 403) {
+            if ($status -eq 401) {
                 $script:ProbeInFlight = $false
                 Set-Disconnected "未认证：Token 无效或已变更"
+                return
+            }
+            if ($status -eq 403) {
+                $script:ProbeInFlight = $false
+                Set-Disconnected "已认证，但服务器拒绝当前操作（自动重试）"
                 return
             }
 
