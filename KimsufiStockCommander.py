@@ -1100,12 +1100,24 @@ class Commander:
                     if "=" in line:
                         k, v = line.split("=", 1)
                         fields[k.strip()] = v.strip()
-                if "BudgetReserve" not in fields or "Currency" not in fields:
+                target_id = str(fields.get("Target", "") or "")
+                if not target_id:
+                    continue
+                if not receipt.name.startswith(f"{self._target_hash(target_id)}-success-"):
+                    self.log_error(
+                        f"budget receipt reconcile {receipt.name}: target hash mismatch"
+                    )
+                    continue
+                validation_error = self._success_receipt_validation_error(receipt, target_id)
+                if validation_error:
+                    self.log_error(
+                        f"budget receipt reconcile {receipt.name}: malformed success receipt ({validation_error})"
+                    )
                     continue
                 entry = {
                     "receipt": receipt.name,
                     "time": fields.get("Time", ""),
-                    "targetId": fields.get("Target", ""),
+                    "targetId": target_id,
                     "currency": fields.get("Currency", ""),
                     "baseAmount": float(fields.get("BasePrice", "0") or 0),
                     "reservedAmount": float(fields.get("BudgetReserve", "0") or 0),
