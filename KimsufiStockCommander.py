@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Kimsufi Stock Commander v0.25.3-dev
+Kimsufi Stock Commander v0.25.6-dev
 Windows-first local web dashboard for TheoBrigitte/kimsufi-notifier.
 
 Design goals:
@@ -8494,19 +8494,17 @@ class Handler(BaseHTTPRequestHandler):
     auth_mode: str = "disabled"
     auth_config_requested: bool = False
     configured_credential_sources: tuple[str, ...] = ()
-    read_token_env: str = "KSC_READ_TOKEN"
-    admin_token_env: str = "KSC_ADMIN_TOKEN"
+    read_token_env: str = ""
+    admin_token_env: str = ""
     legacy_token_env: str = "KSC_API_TOKEN"
 
-    READ_CAPABILITIES = (
+    FULL_CONTROL_CAPABILITIES = (
         "state:read",
         "notifications:read",
         "analytics:read",
         "pricing:read",
         "replay:run",
         "optimizer:run",
-    )
-    ADMIN_CAPABILITIES = READ_CAPABILITIES + (
         "settings:write",
         "runtime:control",
         "notifications:test",
@@ -8515,6 +8513,9 @@ class Handler(BaseHTTPRequestHandler):
         "orders:control",
         "automation:control",
     )
+    # Compatibility aliases for older tests/integrations; both now mean full control.
+    READ_CAPABILITIES = FULL_CONTROL_CAPABILITIES
+    ADMIN_CAPABILITIES = FULL_CONTROL_CAPABILITIES
 
     def log_message(self, fmt: str, *args: Any) -> None:
         return
@@ -8544,11 +8545,7 @@ class Handler(BaseHTTPRequestHandler):
         return ""
 
     def _capabilities_for_role(self, role: str) -> list[str]:
-        if role == "admin":
-            return list(self.ADMIN_CAPABILITIES)
-        if role == "read":
-            return list(self.READ_CAPABILITIES)
-        return []
+        return list(self.FULL_CONTROL_CAPABILITIES) if role else []
 
     def _admin_available(self) -> bool:
         # v0.25.6: every accepted API credential is full-control.
@@ -8571,12 +8568,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_forbidden(self, capability: str) -> None:
         self._send_json({
-            "error": "admin_required",
+            "error": "capability_forbidden",
             "authenticated": True,
-            "role": "read",
-            "requiredRole": "admin",
+            "role": "admin",
             "requiredCapability": capability,
-            "adminAvailable": self._admin_available(),
             "authMode": self.auth_mode,
         }, HTTPStatus.FORBIDDEN)
 
