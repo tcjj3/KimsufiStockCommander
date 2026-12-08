@@ -4,7 +4,7 @@ root = Path(__file__).resolve().parents[1]
 ps = (root / "KimsufiTray.ps1").read_text(encoding="utf-8-sig")
 py = (root / "KimsufiStockCommander.py").read_text(encoding="utf-8")
 
-assert 'APP_VERSION = "0.25.7-dev"' in py
+assert 'APP_VERSION = "0.25.8-dev"' in py
 assert 'function Show-AdminElevationDialog' not in ps
 assert 'SessionAdminToken' not in ps
 assert 'AdminVerifyGeneration' not in ps
