@@ -5326,6 +5326,38 @@ class Commander:
             self.log_event("BUDGET_BLOCKED", target_id, note=reason)
         return ok, info
 
+    def _write_active_order_marker(self, target_id: str, text: str, context: str) -> bool:
+        """Persist the pre-checkout hard stop, or fail closed without REVIEW.
+
+        This write happens before any cart/checkout/payment side effect. Failure is
+        therefore a deterministic local precondition failure, not a financially
+        ambiguous order result.
+        """
+        try:
+            durable_write_text(self._active_order_path(target_id), text)
+            return True
+        except Exception as e:
+            detail = f"{context}: {type(e).__name__}: {e}"[:1600]
+            if _storage_capacity_error(e):
+                self._mark_storage_fault(e, context)
+            with self.state_lock:
+                t = self.targets.get(target_id)
+                if t:
+                    t["autoOrder"] = False
+                    t["lastOrderResult"] = "active_marker_write_failed"
+                    t["lastError"] = detail
+                    try:
+                        atomic_write_json(self.targets_path, self.targets)
+                    except Exception as persist_error:
+                        if _storage_capacity_error(persist_error):
+                            self._mark_storage_fault(persist_error, f"{context} target persistence")
+                        else:
+                            self.log_error(
+                                f"{context} target persistence failed: {type(persist_error).__name__}: {persist_error}"
+                            )
+            self.log_error(detail)
+            return False
+
     @staticmethod
     def _read_safety_fields(path: Path) -> dict[str, str]:
         fields: dict[str, str] = {}
@@ -6380,12 +6412,14 @@ class Commander:
         if not region:
             raise RuntimeError("Bare Metal region configuration could not be resolved")
         active = self._active_order_path(target_id)
-        durable_write_text(
-            active,
+        if not self._write_active_order_marker(
+            target_id,
             f"ACTIVE BARE METAL ORDER\nStarted={now_iso()}\nTarget={target_id}\nDatacenter={datacenter}\n"
             f"Price={price_duration}/{price_mode}\nBudgetReserve={budget_info.get('reservedAmount',0)} "
             f"{budget_info.get('currency','')}\n",
-        )
+            "Bare Metal active-order marker",
+        ):
+            return
         stamp = now_iso()
         cart_id = ""
         stage = "cart_create"
@@ -6521,12 +6555,14 @@ class Commander:
         with self.state_lock:
             t = dict(self.targets[target_id])
         active = self._active_order_path(target_id)
-        durable_write_text(
-            active,
+        if not self._write_active_order_marker(
+            target_id,
             f"ACTIVE VPS ORDER\nStarted={now_iso()}\nTarget={target_id}\nDatacenter={datacenter}\n"
             f"Price={price_duration}/{price_mode}\nBudgetReserve={budget_info.get('reservedAmount', 0)} "
             f"{budget_info.get('currency', '')}\n",
-        )
+            "VPS active-order marker",
+        ):
+            return
         stamp = now_iso()
         cart_id = ""
         stage = "cart_create"
@@ -6663,12 +6699,14 @@ class Commander:
         with self.state_lock:
             t = dict(self.targets[target_id])
         active = self._active_order_path(target_id)
-        durable_write_text(
-            active,
+        if not self._write_active_order_marker(
+            target_id,
             f"ACTIVE ORDER\nStarted={now_iso()}\nTarget={target_id}\nDatacenter={datacenter}\n"
             f"Price={price_duration}/{price_mode}\nBudgetReserve={budget_info.get('reservedAmount', 0)} "
             f"{budget_info.get('currency', '')}\n",
-        )
+            "Eco active-order marker",
+        ):
+            return
 
         args = [
             "order",
