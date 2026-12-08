@@ -80,13 +80,10 @@ $script:SeenIds = New-Object 'System.Collections.Generic.HashSet[string]'
 $script:Connected = $false
 $script:ConnectionDetail = "连接中…"
 $script:AuthRole = ""
-$script:AdminAvailable = $false
-$script:SessionAdminToken = ""
 $script:PendingHttp = New-Object System.Collections.ArrayList
 $script:StatePollInFlight = $false
 $script:ProbeInFlight = $false
 $script:AdminActionInFlight = $false
-$script:AdminVerifyGeneration = 0
 $script:InitialHistoryPrimed = $false
 $script:HttpClient = New-Object System.Net.Http.HttpClient
 $script:HttpClient.Timeout = [TimeSpan]::FromSeconds([Math]::Max(1, [int]$cfg.requestTimeoutSeconds))
@@ -248,7 +245,6 @@ function Get-HttpFailureText($Result, [string]$Subject = "请求") {
 
 function Set-Disconnected([string]$Detail = "未连接（自动重试）") {
     $script:AuthRole = ""
-    $script:AdminAvailable = $false
     $script:ConnectionDetail = $Detail
     Update-ConnectionState $false
 }
@@ -258,8 +254,6 @@ function Apply-AuthCheck($Check) {
         Set-Disconnected '未认证：Token 被拒绝'; return $false
     }
     $script:AuthRole = 'admin'
-    $script:AdminAvailable = $true
-    $script:SessionAdminToken = ''
     $script:ConnectionDetail = '已连接 · API 全权限'
     Update-ConnectionState $true
     return $true
@@ -267,8 +261,7 @@ function Apply-AuthCheck($Check) {
 function Start-ConnectionProbe([bool]$AllowSessionFallback = $true) {
     if ($script:ProbeInFlight) { return }
     $script:ProbeInFlight = $true
-    $ctx = [pscustomobject]@{ AllowSessionFallback = $AllowSessionFallback }
-    if (-not (Start-CommanderGetAsync '/api/health' '' 'probe-health' $ctx)) {
+    if (-not (Start-CommanderGetAsync '/api/health' '' 'probe-health' $null)) {
         $script:ProbeInFlight = $false
         Set-Disconnected "未连接（自动重试）"
     }
@@ -277,9 +270,6 @@ function Start-ConnectionProbe([bool]$AllowSessionFallback = $true) {
 function Handle-StateResult($Result) {
     $script:StatePollInFlight = $false
     if (-not [bool]$Result.Ok) {
-        if (($Result.StatusCode -eq 401 -or $Result.StatusCode -eq 403) -and -not [string]::IsNullOrWhiteSpace([string]$script:SessionAdminToken)) {
-            $script:SessionAdminToken = ""
-        }
         $kind = if ($null -ne $Result.PSObject.Properties['FailureKind']) { [string]$Result.FailureKind } else { "" }
         if ($kind -eq "timeout") {
             Set-Disconnected "请求超时（自动重试）"
@@ -339,7 +329,7 @@ function Start-StatePoll {
 
 function Start-AdminPost([string]$ActionLabel, [string]$Path, [string]$Token) {
     if ($script:AdminActionInFlight) {
-        $notify.ShowBalloonTip(2500,"Kimsufi Stock Commander","已有管理员操作正在处理。",[System.Windows.Forms.ToolTipIcon]::Info)
+        $notify.ShowBalloonTip(2500,"Kimsufi Stock Commander","已有操作正在处理。",[System.Windows.Forms.ToolTipIcon]::Info)
         return
     }
     $script:AdminActionInFlight = $true
@@ -391,12 +381,7 @@ function Dispatch-HttpCompletion($Op, $Result) {
                 Set-Disconnected '未认证：未找到可用 KSC_*_TOKEN'
                 return
             }
-            $allowFallback = $true
-            if ($null -ne $Op.Context -and $null -ne $Op.Context.PSObject.Properties['AllowSessionFallback']) {
-                $allowFallback = [bool]$Op.Context.AllowSessionFallback
-            }
-            $ctx = [pscustomobject]@{ AllowSessionFallback = $allowFallback }
-            if (-not (Start-CommanderGetAsync '/api/auth/check' $token 'probe-auth' $ctx)) {
+            if (-not (Start-CommanderGetAsync '/api/auth/check' $token 'probe-auth' $null)) {
                 $script:ProbeInFlight = $false
                 Set-Disconnected "未认证：无法创建认证请求"
             }
@@ -413,19 +398,7 @@ function Dispatch-HttpCompletion($Op, $Result) {
             $status = [int]$Result.StatusCode
             $kind = if ($null -ne $Result.PSObject.Properties['FailureKind']) { [string]$Result.FailureKind } else { "" }
 
-            # Only authentication responses may invalidate a cached session token.
-            # Network failures/timeouts do not prove that any token is wrong.
             if ($status -eq 401 -or $status -eq 403) {
-                $allowFallback = $true
-                if ($null -ne $Op.Context -and $null -ne $Op.Context.PSObject.Properties['AllowSessionFallback']) {
-                    $allowFallback = [bool]$Op.Context.AllowSessionFallback
-                }
-                if ($allowFallback -and -not [string]::IsNullOrWhiteSpace([string]$script:SessionAdminToken)) {
-                    $script:SessionAdminToken = ""
-                    $script:ProbeInFlight = $false
-                    Start-ConnectionProbe $false
-                    return
-                }
                 $script:ProbeInFlight = $false
                 Set-Disconnected "未认证：Token 无效或已变更"
                 return
@@ -447,94 +420,12 @@ function Dispatch-HttpCompletion($Op, $Result) {
             Handle-StateResult $Result
             return
         }
-        'admin-verify' {
-            $ctx = $Op.Context
-            $verifyId = 0
-            try { $verifyId = [int]$ctx.VerifyId } catch {}
-
-            # A stale/duplicate completion must never speak for a newer Admin
-            # verification attempt. This also prevents a late callback from
-            # producing a second contradictory dialog.
-            if ($verifyId -ne [int]$script:AdminVerifyGeneration) { return }
-
-            # Consume this generation immediately. Any duplicate completion for
-            # the same request id becomes stale before a dialog is shown.
-            $script:AdminVerifyGeneration++
-            $script:AdminActionInFlight = $false
-
-            if (-not [bool]$Result.Ok) {
-                $status = [int]$Result.StatusCode
-                $kind = if ($null -ne $Result.PSObject.Properties['FailureKind']) { [string]$Result.FailureKind } else { "" }
-
-                if ($status -eq 401) {
-                    # Only an explicit authentication rejection is evidence that
-                    # the supplied Admin Token is invalid.
-                    $msg = "Admin Token 无效或已变更。"
-                    $icon = [System.Windows.Forms.MessageBoxIcon]::Warning
-                } elseif ($status -eq 403) {
-                    $msg = "服务器已收到 Token，但拒绝 Admin 权限验证（HTTP 403）。"
-                    $icon = [System.Windows.Forms.MessageBoxIcon]::Warning
-                } elseif ($kind -eq "timeout") {
-                    $msg = "请求超时；Commander 未返回验证结果。Admin Token 尚未验证。"
-                    $icon = [System.Windows.Forms.MessageBoxIcon]::Information
-                    Set-Disconnected "请求超时（自动重试）"
-                } elseif ($kind -eq "network") {
-                    $msg = "无法连接 Commander；Admin Token 尚未验证。"
-                    if (-not [string]::IsNullOrWhiteSpace([string]$Result.Error)) { $msg += "`r`n$([string]$Result.Error)" }
-                    $icon = [System.Windows.Forms.MessageBoxIcon]::Information
-                    Set-Disconnected "无法连接（自动重试）"
-                } elseif ($status -ge 500) {
-                    $msg = "Commander 返回 HTTP $status；Admin Token 尚未验证。"
-                    $icon = [System.Windows.Forms.MessageBoxIcon]::Error
-                    Set-Disconnected "Commander 服务端错误（自动重试）"
-                } elseif ($status -gt 0) {
-                    $msg = "Commander 返回 HTTP $status；无法完成 Admin Token 验证，但这不代表 Token 错误。"
-                    $icon = [System.Windows.Forms.MessageBoxIcon]::Error
-                } else {
-                    $detail = [string]$Result.Error
-                    $msg = "未能完成 Admin Token 验证；Token 尚未验证。"
-                    if (-not [string]::IsNullOrWhiteSpace($detail)) { $msg += "`r`n$detail" }
-                    $icon = [System.Windows.Forms.MessageBoxIcon]::Information
-                }
-                [System.Windows.Forms.MessageBox]::Show($msg,"Commander 管理员授权",[System.Windows.Forms.MessageBoxButtons]::OK,$icon) | Out-Null
-                return
-            }
-
-            $check = Parse-JsonBody $Result
-            if ($null -eq $check) {
-                [System.Windows.Forms.MessageBox]::Show("Commander 返回了无法解析的认证响应；Admin Token 尚未确认。","Commander 管理员授权",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
-                return
-            }
-            if (-not [bool]$check.authenticated) {
-                [System.Windows.Forms.MessageBox]::Show("Commander 明确拒绝了该 Token。","Commander 管理员授权",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
-                return
-            }
-            if ([string]$check.role -ne "admin") {
-                [System.Windows.Forms.MessageBox]::Show("该 Token 已通过认证，但权限为 $([string]$check.role)，不是 Admin。","Commander 管理员授权",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
-                return
-            }
-
-            $token = [string]$ctx.Token
-            if ([string]$ctx.Mode -eq "session") {
-                $script:SessionAdminToken = $token
-                $script:AuthRole = "admin"
-                $script:AdminAvailable = $true
-                $script:ConnectionDetail = "已连接 · Admin（本次 Tray 会话）"
-                Update-ConnectionState $true
-            }
-            Start-AdminPost ([string]$ctx.ActionLabel) ([string]$ctx.Path) $token
-            return
-        }
         'admin-post' {
             $script:AdminActionInFlight = $false
             $label = [string]$Op.Context.ActionLabel
             if ([bool]$Result.Ok) {
                 $notify.ShowBalloonTip(3500,"Kimsufi Stock Commander","$label 已提交。",[System.Windows.Forms.ToolTipIcon]::Info)
                 return
-            }
-            if (($Result.StatusCode -eq 401 -or $Result.StatusCode -eq 403) -and -not [string]::IsNullOrWhiteSpace([string]$script:SessionAdminToken)) {
-                $script:SessionAdminToken = ""
-                Start-ConnectionProbe
             }
             $kind = if ($null -ne $Result.PSObject.Properties['FailureKind']) { [string]$Result.FailureKind } else { "" }
             if ($kind -eq "timeout") {
@@ -587,119 +478,6 @@ function Process-PendingHttp {
         try { $op.Request.Dispose() } catch {}
         try { if ($null -ne $op.Response) { $op.Response.Dispose() } } catch {}
         try { Dispatch-HttpCompletion $op $result } catch { Set-Disconnected "Tray 网络回调异常" }
-    }
-}
-
-function Show-AdminElevationDialog([string]$ActionLabel) {
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Commander 管理员授权"
-    $form.StartPosition = "CenterScreen"
-    $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
-    $form.MaximizeBox = $false
-    $form.MinimizeBox = $false
-    $form.ShowInTaskbar = $true
-    $form.TopMost = $true
-    $form.ClientSize = New-Object System.Drawing.Size(590, 300)
-
-    $shieldPicture = New-Object System.Windows.Forms.PictureBox
-    $shieldPicture.Size = New-Object System.Drawing.Size(32, 32)
-    $shieldPicture.Location = New-Object System.Drawing.Point(22, 16)
-    $shieldPicture.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::CenterImage
-    try {
-        $shieldPicture.Image = [System.Drawing.SystemIcons]::Shield.ToBitmap()
-    } catch {
-        # Older .NET Framework fallback: keep the layout stable even if Shield is unavailable.
-        $shieldPicture.Image = [System.Drawing.SystemIcons]::Information.ToBitmap()
-    }
-    $form.Controls.Add($shieldPicture)
-
-    $title = New-Object System.Windows.Forms.Label
-    $title.Text = "Commander 管理员授权"
-    $title.Font = New-Object System.Drawing.Font("Segoe UI", 13, [System.Drawing.FontStyle]::Bold)
-    $title.AutoSize = $true
-    $title.Location = New-Object System.Drawing.Point(62, 19)
-    $form.Controls.Add($title)
-
-    $message = New-Object System.Windows.Forms.Label
-    $message.Text = "$ActionLabel 需要 Admin 权限。`r`n输入 Admin Token 后，可仅执行此次操作，或提升当前 Tray 会话。"
-    $message.AutoSize = $false
-    $message.Size = New-Object System.Drawing.Size(545, 48)
-    $message.Location = New-Object System.Drawing.Point(24, 58)
-    $form.Controls.Add($message)
-
-    $tokenLabel = New-Object System.Windows.Forms.Label
-    $tokenLabel.Text = "Admin Token"
-    $tokenLabel.AutoSize = $true
-    $tokenLabel.Location = New-Object System.Drawing.Point(24, 116)
-    $form.Controls.Add($tokenLabel)
-
-    $tokenBox = New-Object System.Windows.Forms.TextBox
-    $tokenBox.Location = New-Object System.Drawing.Point(24, 138)
-    $tokenBox.Size = New-Object System.Drawing.Size(540, 28)
-    $tokenBox.UseSystemPasswordChar = $true
-    $form.Controls.Add($tokenBox)
-
-    $showToken = New-Object System.Windows.Forms.CheckBox
-    $showToken.Text = "显示 Token"
-    $showToken.AutoSize = $true
-    $showToken.Location = New-Object System.Drawing.Point(24, 174)
-    $showToken.add_CheckedChanged({
-        $tokenBox.UseSystemPasswordChar = -not $showToken.Checked
-    })
-    $form.Controls.Add($showToken)
-
-    $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = "Admin Token 不会写入 JSON。单次授权不会保存；会话提升只保留在当前 Tray 进程内存。"
-    $hint.AutoSize = $false
-    $hint.Size = New-Object System.Drawing.Size(545, 34)
-    $hint.Location = New-Object System.Drawing.Point(24, 202)
-    $form.Controls.Add($hint)
-
-    $onceButton = New-Object System.Windows.Forms.Button
-    $onceButton.Text = "仅执行此次"
-    $onceButton.Size = New-Object System.Drawing.Size(118, 34)
-    $onceButton.Location = New-Object System.Drawing.Point(24, 248)
-    $form.Controls.Add($onceButton)
-
-    $sessionButton = New-Object System.Windows.Forms.Button
-    $sessionButton.Text = "提升为 Admin（本次会话）"
-    $sessionButton.Size = New-Object System.Drawing.Size(230, 34)
-    $sessionButton.Location = New-Object System.Drawing.Point(152, 248)
-    $form.Controls.Add($sessionButton)
-
-    $cancelButton = New-Object System.Windows.Forms.Button
-    $cancelButton.Text = "取消"
-    $cancelButton.Size = New-Object System.Drawing.Size(88, 34)
-    $cancelButton.Location = New-Object System.Drawing.Point(476, 248)
-    $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-    $form.Controls.Add($cancelButton)
-
-    $commit = {
-        param([string]$Mode)
-        if ([string]::IsNullOrWhiteSpace([string]$tokenBox.Text)) {
-            [System.Windows.Forms.MessageBox]::Show("请输入 Admin Token。","Commander 管理员授权",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
-            $tokenBox.Focus()
-            return
-        }
-        $form.Tag = [pscustomobject]@{ Mode = $Mode; Token = [string]$tokenBox.Text }
-        $form.DialogResult = [System.Windows.Forms.DialogResult]::OK
-        $form.Close()
-    }
-
-    $onceButton.add_Click({ & $commit "once" })
-    $sessionButton.add_Click({ & $commit "session" })
-    $form.AcceptButton = $onceButton
-    $form.CancelButton = $cancelButton
-    $form.add_Shown({ $tokenBox.Focus() })
-
-    try {
-        $dialogResult = $form.ShowDialog()
-        if ($dialogResult -eq [System.Windows.Forms.DialogResult]::OK -and $null -ne $form.Tag) {
-            return $form.Tag
-        }
-        return $null
-    } finally {
-        $form.Dispose()
     }
 }
 
