@@ -1770,8 +1770,6 @@ $('#authForget').addEventListener('click',()=>{
 $('#authStatusBtn').addEventListener('click',()=>{
   if(state.auth.required){state.auth.storedTokenInvalid=!state.auth.authenticated&&hasStoredBaseToken();showAuthDialog('',!state.auth.authenticated)}
 });
-$('#authElevate').addEventListener('click',()=>toast('当前版本已取消 Read/Admin 提权'));
-$('#authDowngrade').addEventListener('click',()=>toast('当前版本所有有效 API Token 均为全权限'));
 $('#authClose').addEventListener('click',()=>closeAuthDialog());
 $('#authCancel').addEventListener('click',()=>closeAuthDialog());
 $('#authDialog').addEventListener('cancel',e=>{e.preventDefault();closeAuthDialog()});
@@ -1781,22 +1779,6 @@ $('#apiTokenInput').addEventListener('keydown',e=>{if(e.key==='Enter'&&!$('#auth
 $('#authTokenToggle').addEventListener('click',()=>{
   const i=$('#apiTokenInput');const showing=i.type==='text';setPasswordToggle('#apiTokenInput','#authTokenToggle',!showing);i.focus();
 });
-
-$('#adminAuthDialog').addEventListener('submit',e=>e.preventDefault());
-$('#adminTokenInput').addEventListener('input',syncAdminButtons);
-$('#adminTokenInput').addEventListener('keydown',e=>{
-  if(e.key!=='Enter')return;
-  e.preventDefault();
-  if(!$('#adminOnce').hidden&&!$('#adminOnce').disabled)$('#adminOnce').click();
-  else if(!$('#adminSession').hidden&&!$('#adminSession').disabled)$('#adminSession').click();
-  else setAdminMessage('当前没有需要输入的 Admin Token。','error');
-});
-$('#adminTokenToggle').addEventListener('click',()=>{const i=$('#adminTokenInput');const showing=i.type==='text';setPasswordToggle('#adminTokenInput','#adminTokenToggle',!showing);i.focus()});
-$('#adminOnce').addEventListener('click',()=>submitAdminElevation(false));
-$('#adminSession').addEventListener('click',()=>submitAdminElevation(true));
-$('#adminCancel').addEventListener('click',()=>{if(state.auth.elevationPromise)finishElevation(null,new Error('管理员授权已取消'));else $('#adminAuthDialog').close()});
-$('#adminAuthDialog').addEventListener('cancel',e=>{e.preventDefault();if(state.auth.elevationPromise)finishElevation(null,new Error('管理员授权已取消'));else $('#adminAuthDialog').close()});
-$('#adminAuthDialog').addEventListener('click',e=>{if(e.target===$('#adminAuthDialog')){if(state.auth.elevationPromise)finishElevation(null,new Error('管理员授权已取消'));else e.target.close()}});
 
 (async()=>{
   try{await initAuth();await refreshState(true);await refreshAnalytics();}
