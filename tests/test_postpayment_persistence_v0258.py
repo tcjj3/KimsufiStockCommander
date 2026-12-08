@@ -231,6 +231,32 @@ def test_no_order_resolution_does_not_invent_success():
         assert not c._review_lock_path(tid).exists()
 
 
+def test_no_order_resolution_still_reconciles_preexisting_success_receipt():
+    with tempfile.TemporaryDirectory() as td:
+        app = Path(td)
+        (app / "ui").mkdir()
+        c = Commander(app, demo=True)
+        tid = "manual-no-order-with-receipt"
+        make_ambiguous_review(c, tid, desired=2, reserve=9.0)
+        receipt = c.data / "receipts" / f"{c._target_hash(tid)}-success-001.txt"
+        durable_write_text(
+            receipt,
+            "SUCCESS\n"
+            f"Time={ksc.now_iso()}\n"
+            f"Target={tid}\n"
+            "PriceDuration=P1M\nPriceMode=default\n"
+            "BasePrice=8.00\nCurrency=EUR\nBudgetReserve=9.00\n"
+            "Confirmation=preexisting durable success\n",
+        )
+
+        result = c.clear_review(tid, "no_order")
+        assert result["review"] is False
+        assert result["reviewResolution"] == "no_order"
+        assert result["completedQty"] == 1, result
+        assert len(c._receipt_glob(tid)) == 1
+        assert any(x.get("receipt") == receipt.name for x in c.budget_ledger)
+
+
 def test_clear_review_requires_explicit_financial_resolution():
     with tempfile.TemporaryDirectory() as td:
         app = Path(td)
@@ -281,6 +307,8 @@ if __name__ == "__main__":
     print("ok missing success receipt can be manually reconciled")
     test_no_order_resolution_does_not_invent_success()
     print("ok no-order REVIEW resolution")
+    test_no_order_resolution_still_reconciles_preexisting_success_receipt()
+    print("ok no-order resolution preserves preexisting success evidence")
     test_clear_review_requires_explicit_financial_resolution()
     print("ok explicit REVIEW resolution required")
     test_clear_review_keeps_hard_stops_if_financial_reconciliation_fails()
