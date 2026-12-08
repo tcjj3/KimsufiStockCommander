@@ -617,38 +617,10 @@
       <div id="authMessage" class="auth-message" aria-live="polite"></div>
       <div class="dialog-actions auth-actions">
         <button id="authConnect" type="button" class="primary" disabled>连接</button>
-        <button id="authElevate" type="button" class="secondary" hidden>🛡 提升为 Admin</button>
-        <button id="authDowngrade" type="button" class="secondary" hidden>降回 Read</button>
         <button id="authCancel" type="button" class="secondary">关闭</button>
         <button id="authForget" type="button" class="secondary auth-forget">注销并清除本地 Token</button>
       </div>
       <p class="hint auth-http-warning" id="authHttpWarning"></p>
-    </form>
-  </dialog>
-
-  <dialog id="adminAuthDialog" class="dialog auth-dialog admin-auth-dialog">
-    <form method="dialog" class="dialog-card auth-card">
-      <div class="dialog-head auth-dialog-head"><h3>🛡 管理员授权</h3></div>
-      <p id="adminActionText" class="admin-action-text">此操作需要 Admin 权限。</p>
-      <p id="adminCapabilityText" class="hint admin-capability"></p>
-      <div class="auth-field">
-        <label for="adminTokenInput" class="auth-field-label">Admin Token</label>
-        <div class="auth-token-row">
-          <input id="adminTokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 KSC_ADMIN_TOKEN">
-          <button id="adminTokenToggle" type="button" class="secondary auth-token-toggle" aria-label="显示 Token" title="显示 Token">👁</button>
-        </div>
-      </div>
-      <div id="adminAuthMessage" class="auth-message" aria-live="polite"></div>
-      <div class="elevation-choice-note">
-        <strong>仅执行此次操作</strong>：Token 仅用于重放当前请求，完成后立即丢弃。<br>
-        <strong>提升为 Admin</strong>：Token 只保存在 sessionStorage，关闭本次浏览器会话后自动失效。
-      </div>
-      <div class="dialog-actions auth-actions elevation-actions">
-        <button id="adminOnce" type="button" class="primary" disabled>仅执行此次操作</button>
-        <button id="adminSession" type="button" class="secondary" disabled>提升为 Admin（本次会话）</button>
-        <button id="adminCancel" type="button" class="secondary">取消</button>
-      </div>
-      <p class="hint auth-http-warning" id="adminHttpWarning"></p>
     </form>
   </dialog>
 
