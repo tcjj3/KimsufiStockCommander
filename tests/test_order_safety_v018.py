@@ -161,6 +161,7 @@ def test_restart_reconciliation_disarms_receipt_complete_target():
         f'Time=2026-12-08T00:00:00+00:00\nTarget={tid}\n'
         'PriceDuration=P1M\nPriceMode=default\n'
         'BasePrice=10.00\nCurrency=EUR\nBudgetReserve=10.00\n'
+        'Confirmation=order completed: synthetic restart receipt\n'
     )
 
     # A fresh process must converge immediately to terminal quota state; it
@@ -177,7 +178,12 @@ def test_readd_same_target_restores_receipt_quota():
     td, c, tid = make_commander()
     # Simulate an already-confirmed purchase whose target was later removed.
     receipt = c.data / 'receipts' / f"{c._target_hash(tid)}-success-001.txt"
-    durable_write_text(receipt, 'SUCCESS\nTarget='+tid+'\n')
+    durable_write_text(
+        receipt,
+        'SUCCESS\nTime=2026-12-08T00:00:00+00:00\nTarget='+tid+'\n'
+        'Currency=EUR\nBudgetReserve=10.00\n'
+        'Confirmation=order completed: synthetic re-add receipt\n'
+    )
     c.targets.pop(tid, None)
     t = c.upsert_target({
         'planCode':'plan-v1','name':'Test','memory':'ram-x','storage':'disk-x',
