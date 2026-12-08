@@ -92,20 +92,19 @@ $script:HttpClient = New-Object System.Net.Http.HttpClient
 $script:HttpClient.Timeout = [TimeSpan]::FromSeconds([Math]::Max(1, [int]$cfg.requestTimeoutSeconds))
 
 function Get-ConfiguredApiToken {
-    $name = [string]$cfg.apiTokenEnv
-    if ([string]::IsNullOrWhiteSpace($name)) { return "" }
-    $value = [Environment]::GetEnvironmentVariable($name, "Process")
-    if ($null -eq $value) { return "" }
-    return [string]$value
-}
-
-function Get-EffectiveApiToken {
-    if (-not [string]::IsNullOrWhiteSpace([string]$script:SessionAdminToken)) {
-        return [string]$script:SessionAdminToken
+    $names = New-Object 'System.Collections.Generic.List[string]'
+    if (-not [string]::IsNullOrWhiteSpace([string]$cfg.apiTokenEnv)) { [void]$names.Add([string]$cfg.apiTokenEnv) }
+    foreach ($name in @('KSC_API_TOKEN','KSC_READ_TOKEN','KSC_ADMIN_TOKEN')) {
+        if (-not $names.Contains($name)) { [void]$names.Add($name) }
     }
-    return Get-ConfiguredApiToken
+    foreach ($name in $names) {
+        $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+        if (-not [string]::IsNullOrWhiteSpace([string]$value)) { return [string]$value }
+    }
+    return ''
 }
 
+function Get-EffectiveApiToken { return Get-ConfiguredApiToken }
 function Get-AuthHeaders([string]$Token = "") {
     $tokenValue = $Token
     if ([string]::IsNullOrWhiteSpace($tokenValue)) { $tokenValue = Get-EffectiveApiToken }
@@ -120,79 +119,31 @@ function Invoke-CommanderGetSync([string]$Path, [string]$Token = "") {
 function Test-CommanderSync {
     try {
         $health = Invoke-RestMethod -Uri "$BaseUrl/api/health" -TimeoutSec ([int]$cfg.requestTimeoutSeconds)
-        if (-not [bool]$health.ok) {
-            $script:ConnectionDetail = "健康检查失败"
-            return $false
-        }
+        if (-not [bool]$health.ok) { $script:ConnectionDetail = '健康检查失败'; return $false }
         $authProp = $health.PSObject.Properties['authRequired']
         $authRequired = ($null -ne $authProp -and $authProp.Value -eq $true)
         if ($authRequired) {
             $token = Get-EffectiveApiToken
             if ([string]::IsNullOrWhiteSpace($token)) {
-                $script:ConnectionDetail = "未认证：环境变量 $([string]$cfg.apiTokenEnv) 未设置"
-                $script:AuthRole = ""
-                $script:AdminAvailable = $false
-                return $false
+                $script:ConnectionDetail = '未认证：未找到可用 KSC_*_TOKEN'
+                $script:AuthRole = ''; $script:AdminAvailable = $false; return $false
             }
-
-            $check = $null
-            try {
-                $check = Invoke-CommanderGetSync '/api/auth/check' $token
-            } catch {
-                # A temporary Admin token may become invalid after the server
-                # rotates credentials. Fall back to the configured Read token
-                # instead of disconnecting the Tray completely.
-                if (-not [string]::IsNullOrWhiteSpace([string]$script:SessionAdminToken)) {
-                    $script:SessionAdminToken = ""
-                    $fallback = Get-ConfiguredApiToken
-                    if (-not [string]::IsNullOrWhiteSpace($fallback)) {
-                        try { $check = Invoke-CommanderGetSync '/api/auth/check' $fallback } catch { $check = $null }
-                    }
-                }
-                if ($null -eq $check) {
-                    $script:ConnectionDetail = "未认证：Token 无效或已变更"
-                    $script:AuthRole = ""
-                    $script:AdminAvailable = $false
-                    return $false
-                }
-            }
-
+            $check = Invoke-CommanderGetSync '/api/auth/check' $token
             if (-not [bool]$check.authenticated) {
-                $script:ConnectionDetail = "未认证：Token 被拒绝"
-                $script:AuthRole = ""
-                $script:AdminAvailable = $false
-                return $false
+                $script:ConnectionDetail = '未认证：Token 被拒绝'; $script:AuthRole = ''; $script:AdminAvailable = $false; return $false
             }
-
-            $roleProp = $check.PSObject.Properties['role']
-            $script:AuthRole = if ($null -ne $roleProp -and -not [string]::IsNullOrWhiteSpace([string]$roleProp.Value)) { [string]$roleProp.Value } else { "admin" }
-            $adminProp = $check.PSObject.Properties['adminAvailable']
-            $script:AdminAvailable = ($null -eq $adminProp -or [bool]$adminProp.Value)
-
-            if ($script:AuthRole -eq "admin") {
-                if (-not [string]::IsNullOrWhiteSpace([string]$script:SessionAdminToken)) {
-                    $script:ConnectionDetail = "已连接 · Admin（本次 Tray 会话）"
-                } else {
-                    $script:ConnectionDetail = "已连接 · Admin"
-                }
-            } else {
-                $script:ConnectionDetail = "已连接 · Read"
-            }
+            $script:AuthRole = 'admin'; $script:AdminAvailable = $true
+            $script:ConnectionDetail = '已连接 · API 全权限'
             return $true
         }
-
-        $script:AuthRole = "admin"
-        $script:AdminAvailable = $true
-        $script:ConnectionDetail = "已连接 · API 未启用鉴权"
+        $script:AuthRole = 'admin'; $script:AdminAvailable = $true
+        $script:ConnectionDetail = '已连接 · API 未启用鉴权'
         return $true
     } catch {
-        $script:AuthRole = ""
-        $script:AdminAvailable = $false
-        $script:ConnectionDetail = "未连接（自动重试）"
-        return $false
+        $script:AuthRole = ''; $script:AdminAvailable = $false
+        $script:ConnectionDetail = '未连接（自动重试）'; return $false
     }
 }
-
 function Start-CommanderBackend {
     if (-not [bool]$cfg.startBackend) { return }
     if (Test-CommanderSync) { return }
@@ -304,28 +255,15 @@ function Set-Disconnected([string]$Detail = "未连接（自动重试）") {
 
 function Apply-AuthCheck($Check) {
     if ($null -eq $Check -or -not [bool]$Check.authenticated) {
-        Set-Disconnected "未认证：Token 被拒绝"
-        return $false
+        Set-Disconnected '未认证：Token 被拒绝'; return $false
     }
-
-    $roleProp = $Check.PSObject.Properties['role']
-    $script:AuthRole = if ($null -ne $roleProp -and -not [string]::IsNullOrWhiteSpace([string]$roleProp.Value)) { [string]$roleProp.Value } else { "admin" }
-    $adminProp = $Check.PSObject.Properties['adminAvailable']
-    $script:AdminAvailable = ($null -eq $adminProp -or [bool]$adminProp.Value)
-
-    if ($script:AuthRole -eq "admin") {
-        if (-not [string]::IsNullOrWhiteSpace([string]$script:SessionAdminToken)) {
-            $script:ConnectionDetail = "已连接 · Admin（本次 Tray 会话）"
-        } else {
-            $script:ConnectionDetail = "已连接 · Admin"
-        }
-    } else {
-        $script:ConnectionDetail = "已连接 · Read"
-    }
+    $script:AuthRole = 'admin'
+    $script:AdminAvailable = $true
+    $script:SessionAdminToken = ''
+    $script:ConnectionDetail = '已连接 · API 全权限'
     Update-ConnectionState $true
     return $true
 }
-
 function Start-ConnectionProbe([bool]$AllowSessionFallback = $true) {
     if ($script:ProbeInFlight) { return }
     $script:ProbeInFlight = $true
@@ -393,7 +331,7 @@ function Start-StatePoll {
         return
     }
     $script:StatePollInFlight = $true
-    if (-not (Start-CommanderGetAsync '/api/state' (Get-EffectiveApiToken) 'state' $null)) {
+    if (-not (Start-CommanderGetAsync '/api/state/core' (Get-EffectiveApiToken) 'state' $null)) {
         $script:StatePollInFlight = $false
         Set-Disconnected "未连接（自动重试）"
     }
@@ -450,7 +388,7 @@ function Dispatch-HttpCompletion($Op, $Result) {
             $token = Get-EffectiveApiToken
             if ([string]::IsNullOrWhiteSpace($token)) {
                 $script:ProbeInFlight = $false
-                Set-Disconnected "未认证：环境变量 $([string]$cfg.apiTokenEnv) 未设置"
+                Set-Disconnected '未认证：未找到可用 KSC_*_TOKEN'
                 return
             }
             $allowFallback = $true
@@ -767,47 +705,13 @@ function Show-AdminElevationDialog([string]$ActionLabel) {
 
 function Invoke-AdminAction([string]$ActionLabel, [string]$Path) {
     if (-not $script:Connected) {
-        [System.Windows.Forms.MessageBox]::Show("Commander 当前未连接。","Kimsufi Tray",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show('Commander 当前未连接。','Kimsufi Tray',[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
         return
     }
-    if ($script:AdminActionInFlight) {
-        $notify.ShowBalloonTip(2500,"Kimsufi Stock Commander","已有管理员操作正在处理。",[System.Windows.Forms.ToolTipIcon]::Info)
-        return
-    }
-
-    if ($script:AuthRole -eq "admin") {
-        Start-AdminPost $ActionLabel $Path (Get-EffectiveApiToken)
-        return
-    }
-
-    if (-not $script:AdminAvailable) {
-        [System.Windows.Forms.MessageBox]::Show("服务器当前没有配置 Admin Token；此操作不可提权执行。","Kimsufi Tray",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
-        return
-    }
-
-    $grant = Show-AdminElevationDialog $ActionLabel
-    if ($null -eq $grant) { return }
-
-    $script:AdminActionInFlight = $true
-    $script:AdminVerifyGeneration++
-    $verifyId = [int]$script:AdminVerifyGeneration
-    $notify.ShowBalloonTip(2200,"Kimsufi Stock Commander","正在验证 Admin Token…",[System.Windows.Forms.ToolTipIcon]::Info)
-    $ctx = [pscustomobject]@{
-        ActionLabel = $ActionLabel
-        Path = $Path
-        Token = [string]$grant.Token
-        Mode = [string]$grant.Mode
-        VerifyId = $verifyId
-    }
-    if (-not (Start-CommanderGetAsync '/api/auth/check' ([string]$grant.Token) 'admin-verify' $ctx)) {
-        # Invalidate this attempt so a partially-created late callback cannot speak.
-        if ($verifyId -eq [int]$script:AdminVerifyGeneration) { $script:AdminVerifyGeneration++ }
-        $script:AdminActionInFlight = $false
-        [System.Windows.Forms.MessageBox]::Show("无法创建 Admin Token 验证请求；Token 尚未验证。","Commander 管理员授权",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
-    }
+    Start-AdminPost $ActionLabel $Path (Get-EffectiveApiToken)
 }
 
-try { Start-CommanderBackend } catch {
+try { Start-CommanderBackend }try { Start-CommanderBackend } catch {
     [System.Windows.Forms.MessageBox]::Show("启动本地 Commander 失败：$($_.Exception.Message)`nTray 仍会继续运行并尝试连接 $BaseUrl", "Kimsufi Tray") | Out-Null
 }
 
@@ -823,10 +727,8 @@ $statusItem = $menu.Items.Add("状态：连接中…")
 $statusItem.Enabled = $false
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 $openItem = $menu.Items.Add("打开控制台")
-$pollItem = $menu.Items.Add("🛡 立即轮询（需要 Admin）")
-$catalogItem = $menu.Items.Add("🛡 刷新目录（需要 Admin）")
-$demoteItem = $menu.Items.Add("🛡 降回 Read")
-$demoteItem.Visible = $false
+$pollItem = $menu.Items.Add("立即轮询")
+$catalogItem = $menu.Items.Add("刷新目录")
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 $exitTrayItem = $menu.Items.Add("退出托盘")
 $stopItem = $null
@@ -840,52 +742,17 @@ $openItem.add_Click($openAction)
 $notify.add_DoubleClick($openAction)
 $pollItem.add_Click({ Invoke-AdminAction "立即轮询" '/api/poll' })
 $catalogItem.add_Click({ Invoke-AdminAction "刷新目录" '/api/catalog/refresh' })
-$demoteItem.add_Click({
-    $script:AdminVerifyGeneration++
-    $script:SessionAdminToken = ""
-    $script:AuthRole = "read"
-    $script:ConnectionDetail = "已连接 · Read"
-    Update-ConnectionState $true
-    $notify.ShowBalloonTip(3000,"Kimsufi Stock Commander","已降回 Read 权限。",[System.Windows.Forms.ToolTipIcon]::Info)
-})
-
 function Update-ConnectionState([bool]$Connected) {
-    $changed = ($script:Connected -ne $Connected)
     $script:Connected = $Connected
     $statusItem.Text = "状态：$script:ConnectionDetail"
-
-    $adminConnected = ($Connected -and $script:AuthRole -eq "admin")
-    $readConnected = ($Connected -and $script:AuthRole -eq "read")
-
-    if (-not $Connected) {
-        $pollItem.Enabled = $false
-        $catalogItem.Enabled = $false
-        $pollItem.Text = "🛡 立即轮询（需要 Admin）"
-        $catalogItem.Text = "🛡 刷新目录（需要 Admin）"
-    } elseif ($adminConnected) {
-        $pollItem.Enabled = $true
-        $catalogItem.Enabled = $true
-        $pollItem.Text = "🛡 立即轮询"
-        $catalogItem.Text = "🛡 刷新目录"
-    } elseif ($readConnected -and $script:AdminAvailable) {
-        $pollItem.Enabled = $true
-        $catalogItem.Enabled = $true
-        $pollItem.Text = "🛡 立即轮询（需要 Admin）"
-        $catalogItem.Text = "🛡 刷新目录（需要 Admin）"
-    } else {
-        $pollItem.Enabled = $false
-        $catalogItem.Enabled = $false
-        $pollItem.Text = "🛡 立即轮询（服务器未配置 Admin）"
-        $catalogItem.Text = "🛡 刷新目录（服务器未配置 Admin）"
-    }
-
-    $demoteItem.Visible = ($adminConnected -and -not [string]::IsNullOrWhiteSpace([string]$script:SessionAdminToken))
-    $demoteItem.Enabled = $demoteItem.Visible
-
-    $notify.Text = if ($Connected) { "Kimsufi Stock Commander · connected" } else { "Kimsufi Stock Commander · disconnected" }
+    $pollItem.Enabled = $Connected
+    $catalogItem.Enabled = $Connected
+    $pollItem.Text = '立即轮询'
+    $catalogItem.Text = '刷新目录'
+    $notify.Text = if ($Connected) { 'Kimsufi Stock Commander · connected' } else { 'Kimsufi Stock Commander · disconnected' }
 }
 
-# Network completion pump. This timer never performs network I/O itself; it only
+# Network completion pump.# Network completion pump. This timer never performs network I/O itself; it only
 # consumes already-completed .NET Tasks and invokes their callbacks on the UI thread.
 $networkPump = New-Object System.Windows.Forms.Timer
 $networkPump.Interval = 100
