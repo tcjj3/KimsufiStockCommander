@@ -1746,7 +1746,7 @@ $('#inheritPrice').addEventListener('change',()=>{$('#priceProfile').disabled=$(
 $('#priceProfile').addEventListener('change',updatePriceProfileDetail);
 $('#resolveOptions').addEventListener('click',async()=>{try{const id=$('#dialogTargetId').value;await api('/api/target/resolve-options','POST',{id});await refreshState(false);openAdvanced(id);toast('已重新解析下单选项')}catch(e){toast(e.message)}});
 $('#clearReview').addEventListener('click',async()=>{
-  if(!confirm('确认已经在 OVH 核对：本次 REVIEW 没有产生订单/付款？\n\n选择“确定”后只解除安全锁，不会增加 completedQty。'))return;
+  if(!confirm('确认已经在 OVH 核对：本次 REVIEW 没有产生新的订单/付款？\n\n选择“确定”后不会凭空创建 success receipt；如果本地已经存在此前持久化的成功凭据，Commander 仍会按该凭据补齐 completedQty / 预算账。'))return;
   try{
     const id=$('#dialogTargetId').value;
     await api('/api/target/clear-review','POST',{id,resolution:'no_order'});
