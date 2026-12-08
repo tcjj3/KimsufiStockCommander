@@ -130,7 +130,7 @@ def test_confirmed_legacy_partial_receipt_is_quarantined_and_rebuilt():
         assert len(c.budget_ledger)==1,c.budget_ledger
         assert c.budget_ledger[0].get("receipt")==receipts[0].name,c.budget_ledger
         assert abs(float(c.budget_ledger[0].get("reservedAmount",0))-11.0)<1e-9
-        assert not any(x.get("receipt")==partial.name for x in c.budget_ledger)
+        assert c.budget_ledger[0].get("time")!="2026-11-19T12:00:01+00:00",c.budget_ledger
         assert not c._review_lock_path(tid).exists()
         assert not c._active_order_path(tid).exists()
 
