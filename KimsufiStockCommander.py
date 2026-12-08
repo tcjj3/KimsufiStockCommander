@@ -986,8 +986,14 @@ class Commander:
                     target["reviewReason"] = "Persistent review lock exists."
 
     def _reconcile_budget_ledger(self) -> None:
-        """Rebuild missing budget entries from v0.3+ success receipts."""
-        known = {str(x.get("receipt", "")) for x in self.budget_ledger if isinstance(x, dict)}
+        """Rebuild missing budget entries from durable success receipts.
+
+        Build and persist a candidate ledger before publishing it in memory.
+        If the atomic write fails, self.budget_ledger remains unchanged so a
+        later retry cannot mistake a RAM-only entry for durable accounting.
+        """
+        candidate = list(self.budget_ledger)
+        known = {str(x.get("receipt", "")) for x in candidate if isinstance(x, dict)}
         changed = False
         for receipt in sorted((self.data / "receipts").glob("*-success-*.txt")):
             if receipt.name in known:
@@ -1010,13 +1016,14 @@ class Commander:
                     "priceDuration": fields.get("PriceDuration", ""),
                     "priceMode": fields.get("PriceMode", ""),
                 }
-                self.budget_ledger.append(entry)
+                candidate.append(entry)
                 known.add(receipt.name)
                 changed = True
             except Exception as e:
                 self.log_error(f"budget receipt reconcile {receipt.name}: {e}")
         if changed:
-            atomic_write_json(self.budget_ledger_path, self.budget_ledger)
+            atomic_write_json(self.budget_ledger_path, candidate)
+            self.budget_ledger = candidate
 
     def budget_summary(self) -> dict[str, Any]:
         policy = self.settings.get("budgetPolicy", {})
@@ -1052,7 +1059,7 @@ class Commander:
     ) -> None:
         if any(str(x.get("receipt", "")) == receipt_name for x in self.budget_ledger):
             return
-        self.budget_ledger.append({
+        entry = {
             "receipt": receipt_name,
             "time": now_iso(),
             "targetId": target_id,
@@ -1061,8 +1068,12 @@ class Commander:
             "reservedAmount": round(float(reserved_amount), 2),
             "priceDuration": price_duration,
             "priceMode": price_mode,
-        })
-        atomic_write_json(self.budget_ledger_path, self.budget_ledger)
+        }
+        candidate = list(self.budget_ledger)
+        candidate.append(entry)
+        # Publish in RAM only after the durable atomic replace succeeds.
+        atomic_write_json(self.budget_ledger_path, candidate)
+        self.budget_ledger = candidate
 
     def _bootstrap_stock_history(self) -> None:
         """Reconcile legacy events.csv into the v0.5 stock-history stream.
@@ -5300,7 +5311,18 @@ class Commander:
                 raise KeyError(target_id)
 
         self._reconcile_budget_ledger()
-        receipt_count = len(self._receipt_glob(target_id))
+        receipts = self._receipt_glob(target_id)
+        receipt_count = len(receipts)
+        ledger_receipts = {
+            str(x.get("receipt", "")) for x in self.budget_ledger
+            if isinstance(x, dict)
+        }
+        missing_ledger = [receipt.name for receipt in receipts if receipt.name not in ledger_receipts]
+        if missing_ledger:
+            raise RuntimeError(
+                "Cannot clear REVIEW: durable success receipt(s) are not represented "
+                "in the budget ledger: " + ", ".join(missing_ledger)
+            )
 
         with self.state_lock:
             t = self.targets.get(target_id)
