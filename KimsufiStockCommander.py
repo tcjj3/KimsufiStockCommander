@@ -6942,23 +6942,38 @@ class Commander:
 
         try:
             r = self.run_cli(args, timeout=180)
-        except Exception:
-            # Exceptions raised before run_cli returns mean Commander never
-            # received evidence that upstream crossed the account/cart boundary.
-            # Treat them as deterministic pre-checkout failures instead of
-            # manufacturing a financial REVIEW.
-            reason = f"Order process failed before a classified CLI result:\n{traceback.format_exc()}"
-            active.unlink(missing_ok=True)
+        except OSError as e:
+            # Process creation failures (missing executable, permission/Win32
+            # spawn errors) happen before notifier code can execute.
+            reason = f"Order process could not start: {type(e).__name__}: {e}"
+            try:
+                active.unlink(missing_ok=True)
+            except Exception:
+                pass
             with self.state_lock:
                 tt = self.targets.get(target_id)
                 if tt:
                     tt["lastOrderAt"] = stamp
-                    tt["lastOrderResult"] = "precheckout_process_error"
+                    tt["lastOrderResult"] = "cli_spawn_failed"
                     tt["lastError"] = reason[-4000:]
                     tt["autoOrder"] = False
-                    atomic_write_json(self.targets_path, self.targets)
-            self.log_error(f"order process error {target_id}: {reason[-1500:]}")
+                    try:
+                        atomic_write_json(self.targets_path, self.targets)
+                    except Exception as persist_error:
+                        if _storage_capacity_error(persist_error):
+                            self._mark_storage_fault(persist_error, "CLI spawn failure persistence")
+                        else:
+                            self.log_error(
+                                f"CLI spawn failure persistence {target_id}: "
+                                f"{type(persist_error).__name__}: {persist_error}"
+                            )
+            self.log_error(f"order process spawn failure {target_id}: {reason[-1500:]}")
             return
+        except Exception:
+            # Unknown Commander-side failures do NOT prove that the child never
+            # crossed the cart/account boundary. Preserve the active marker and
+            # let the outer checkout guard force REVIEW.
+            raise
 
         text = r.output or ""
         with self.orders_path.open("a", encoding="utf-8") as f:
