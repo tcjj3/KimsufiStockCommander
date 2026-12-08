@@ -4,7 +4,7 @@ ROOT = Path(__file__).resolve().parents[1]
 tray = (ROOT / "KimsufiTray.ps1").read_text(encoding="utf-8-sig")
 py = (ROOT / "KimsufiStockCommander.py").read_text(encoding="utf-8")
 
-assert 'APP_VERSION = "0.25.7-dev"' in py
+assert 'APP_VERSION = "0.25.8-dev"' in py
 
 # One Tray per backend endpoint still prevents hidden duplicate clients.
 assert 'KimsufiStockCommanderTray_' in tray
