@@ -8939,8 +8939,8 @@ def _server_security_config(root: Path) -> dict[str, Any]:
         "authEnabled": _config_bool(raw.get("authEnabled", False), False),
         # Token variable names are retained as compatibility aliases only.
         # All non-empty configured credentials grant the same full-control role.
-        "readTokenEnv": str(raw.get("readTokenEnv", "KSC_READ_TOKEN") or "KSC_READ_TOKEN").strip(),
-        "adminTokenEnv": str(raw.get("adminTokenEnv", "KSC_ADMIN_TOKEN") or "KSC_ADMIN_TOKEN").strip(),
+        "readTokenEnv": str(raw.get("readTokenEnv", "") or "").strip(),
+        "adminTokenEnv": str(raw.get("adminTokenEnv", "") or "").strip(),
         "authTokenEnv": str(raw.get("authTokenEnv", "KSC_API_TOKEN") or "KSC_API_TOKEN").strip(),
     }
 
@@ -8956,11 +8956,11 @@ def main() -> int:
     root = Path(__file__).resolve().parent
     security = _server_security_config(root)
     auth_enabled = bool(security.get("authEnabled"))
-    read_token_env = str(security.get("readTokenEnv") or "KSC_READ_TOKEN")
-    admin_token_env = str(security.get("adminTokenEnv") or "KSC_ADMIN_TOKEN")
+    read_token_env = str(security.get("readTokenEnv") or "")
+    admin_token_env = str(security.get("adminTokenEnv") or "")
     legacy_token_env = str(security.get("authTokenEnv") or "KSC_API_TOKEN")
-    configured_read_token = str(os.environ.get(read_token_env, "") or "")
-    configured_admin_token = str(os.environ.get(admin_token_env, "") or "")
+    configured_read_token = str(os.environ.get(read_token_env, "") or "") if read_token_env else ""
+    configured_admin_token = str(os.environ.get(admin_token_env, "") or "") if admin_token_env else ""
     configured_legacy_token = str(os.environ.get(legacy_token_env, "") or "")
     auth_config_requested = bool(auth_enabled)
     configured_sources = tuple(
@@ -8968,7 +8968,7 @@ def main() -> int:
             (read_token_env, configured_read_token),
             (admin_token_env, configured_admin_token),
             (legacy_token_env, configured_legacy_token),
-        ) if token
+        ) if env_name and token
     )
     read_token = ""
     admin_token = ""
