@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.25.6-dev
+
+Authentication-model completion and legacy-token cleanup.
+
+Highlights:
+
+- complete the v0.25.3 single-boundary migration across backend, browser, Tray, helper scripts, tests and documentation;
+- new server/Tray configurations use only `KSC_API_TOKEN`; legacy `KSC_READ_TOKEN` / `KSC_ADMIN_TOKEN` are read only when an older configuration explicitly names them;
+- change `generate-api-token.ps1` to generate one Token without modifying persistent User environment by default; persistence now requires explicit `-SetUserEnvironment`, and `-ClearUserEnvironment` removes historical KSC API variables;
+- remove browser Admin-elevation dialog/buttons and collapse authenticated UI state to full-control vs unauthenticated;
+- remove Tray Read/Admin elevation/demotion machinery and use the configured single API Token directly;
+- change Tray notification polling from full `/api/state` to lightweight `/api/state/core`;
+- add safe auth diagnostics to startup and `/api/health` (configuration requested, effective mode, credential variable names only);
+- strictly parse `authEnabled` booleans instead of treating a string such as `"false"` as truthy;
+- fix `adminAvailable` compatibility reporting so every accepted full-control credential is represented consistently;
+- update regressions so obsolete Read/Admin step-up behavior cannot be accidentally restored by future test-fixing changes.
+
 ## v0.25.5-dev
 
 Product price projection and kimsufi-notifier single-datacenter compatibility.
