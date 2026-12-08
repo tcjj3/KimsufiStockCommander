@@ -19,7 +19,7 @@ assert 'self.snapshot_cache = None' in py
 assert 'stockHistoryCacheEntries' in py
 assert 'return self._stock_history_cache' in py
 assert "api('/api/state/core'" in js
-assert 'catalogChanged' in js
+assert 'const ecoChanged=' in js and 'const productsChanged=' in js
 assert '32-bit Python' in js
 assert '-3-64' in ps
 assert '"-d", datacenter,' in py
