@@ -142,7 +142,11 @@ def test_unknown_cli_exception_preserves_active_and_enters_review():
     c.run_cli = lambda args, timeout=90: (_ for _ in ()).throw(
         RuntimeError("simulated Commander-side failure after child may have started")
     )
-    c.maybe_order(tid, 'gra')
+    try:
+        c.maybe_order(tid, 'gra')
+        raise AssertionError("unknown checkout-side exception should propagate after REVIEW")
+    except RuntimeError as e:
+        assert "child may have started" in str(e)
     t = c.targets[tid]
     assert t['review'] is True, t
     assert t['autoOrder'] is False, t
