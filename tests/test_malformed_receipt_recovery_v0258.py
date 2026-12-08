@@ -116,12 +116,17 @@ def test_confirmed_legacy_partial_receipt_is_quarantined_and_rebuilt():
         assert result["completedQty"]==1,result
         assert result["review"] is False,result
         assert result["autoOrder"] is False,result
-        assert not partial.exists()
         quarantined=list((c.data/"receipts").glob(partial.name+".review-order_confirmed-*.invalid"))
         assert len(quarantined)==1,quarantined
+        qtext=quarantined[0].read_text(encoding="utf-8")
+        assert "BudgetReserve=11.00" in qtext
+        assert "Confirmation=" not in qtext
         receipts=c._receipt_glob(tid)
         assert len(receipts)==1,receipts
+        assert receipts[0].name==partial.name
         assert c._success_receipt_validation_error(receipts[0],tid)==""
+        rebuilt=receipts[0].read_text(encoding="utf-8")
+        assert "ManualReviewResolution=order_confirmed" in rebuilt
         assert len(c.budget_ledger)==1,c.budget_ledger
         assert c.budget_ledger[0].get("receipt")==receipts[0].name,c.budget_ledger
         assert abs(float(c.budget_ledger[0].get("reservedAmount",0))-11.0)<1e-9
