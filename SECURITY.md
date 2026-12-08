@@ -1,31 +1,67 @@
 # Security policy
 
-## Important deployment boundary for v0.19
+## Deployment boundary
 
-Kimsufi Stock Commander v0.19 does **not** provide Web/API authentication.
+Kimsufi Stock Commander is designed to run inside a trusted management boundary.
 
-The default server bind address is `127.0.0.1`. Keep that default unless you understand the consequences.
+The default server bind address is `127.0.0.1`. If you bind to `0.0.0.0` or another LAN/VPN address:
 
-If you bind to `0.0.0.0` or another LAN address:
+- restrict reachability with the network boundary (VPN, firewall, private VLAN, WireGuard/Tailscale, etc.);
+- do not expose the Commander HTTP port directly to the public Internet;
+- remember that a client with API access can change monitoring and unattended-order settings.
 
-- expose it only on a trusted private network;
-- restrict the listening port with Windows Firewall to specific management hosts/VMs;
-- do not expose the Web/API port directly to the public Internet;
-- remember that anyone able to reach the API can potentially change monitoring and auto-order settings.
+HTTP does not encrypt Bearer Tokens. Across an untrusted network, use HTTPS or an encrypted tunnel.
 
-A later authenticated build is intentionally not included in the v0.19 public release until it has been separately tested.
+## Web/API authentication (v0.25.6+)
+
+Authentication has one optional boundary only:
+
+- `authEnabled=false`: no application-layer Token is required; all reachable clients have full Commander API access.
+- `authEnabled=true`: one valid API Token is required; every accepted Token has the same full-control permissions.
+
+New configurations use only:
+
+```text
+KSC_API_TOKEN
+```
+
+`KSC_READ_TOKEN` and `KSC_ADMIN_TOKEN` are legacy compatibility names. They are **not read automatically by new configurations**. They are accepted only when an older `KimsufiServer.json` explicitly names them through `readTokenEnv` / `adminTokenEnv`.
+
+There is no Read/Admin privilege ladder, one-shot Admin authorization, session elevation, or downgrade state.
+
+The default token helper:
+
+```powershell
+powershell -File .\generate-api-token.ps1
+```
+
+generates a Token but **does not modify persistent User environment variables**. Persistent storage is opt-in:
+
+```powershell
+powershell -File .\generate-api-token.ps1 -SetUserEnvironment
+```
+
+To clear historical KSC API variables from the current User environment and the current PowerShell process:
+
+```powershell
+powershell -File .\generate-api-token.ps1 -ClearUserEnvironment
+```
+
+At startup Commander prints only safe authentication diagnostics: whether auth was requested, which environment-variable **names** are present, and the effective auth mode. It never prints Token values. The same safe source names are exposed by `/api/health`.
+
+If `authEnabled=true` but no configured credential source contains a Token, effective API auth is disabled rather than inventing a credential.
 
 ## Credentials
 
-The application reads OVH credentials only from process environment variables:
+OVH credentials are read only from process environment variables:
 
 - `OVH_APP_KEY`
 - `OVH_APP_SECRET`
 - `OVH_CONSUMER_KEY`
 
-Telegram bot tokens are also read from an environment variable (default: `KSC_TELEGRAM_BOT_TOKEN`).
+Telegram bot tokens are read from an environment variable (default `KSC_TELEGRAM_BOT_TOKEN`).
 
-Do not commit credentials, populated `data/` directories, diagnostic bundles, logs or screenshots containing secrets.
+Do not commit credentials, populated `data/` directories, diagnostic bundles, logs, screenshots, or browser storage containing secrets.
 
 ## Auto-ordering risk
 
@@ -36,18 +72,3 @@ Ambiguous checkout results intentionally enter REVIEW rather than retrying autom
 ## Reporting a vulnerability
 
 Please open a GitHub issue for non-sensitive defects. For vulnerabilities involving credentials or a practical unintended-purchase path, avoid posting live secrets, order IDs or API credentials in public issue content.
-
-## Web/API authentication (v0.20+)
-
-When remote access is required, enable Bearer Token authentication in `KimsufiServer.json` and provide the token via the configured environment variable (default `KSC_API_TOKEN`). Do not store the token in source-controlled JSON.
-
-Authentication does not encrypt HTTP traffic. If the browser/Tray reaches Commander over HTTP, the Bearer Token is visible to an on-path observer. Use HTTPS or a trusted encrypted tunnel/VPN across untrusted networks. The browser UI warns on non-loopback HTTP and hides that warning automatically under HTTPS.
-
-If `authEnabled=true` but the token is missing or too short, Commander intentionally refuses to start.
-## Read / Admin capability model (v0.21.9+)
-
-Remote deployments should prefer separate `KSC_READ_TOKEN` and `KSC_ADMIN_TOKEN` values. Read clients can inspect state and analytics but cannot mutate Commander state. Admin actions are enforced by the backend capability layer; changing or re-enabling a disabled control in browser developer tools does not bypass authorization.
-
-The Web UI and Tray support step-up Admin authorization. One-shot authorization uses the Admin token only for the requested operation. Session elevation is intentionally temporary. Admin tokens should not be stored in source-controlled JSON.
-
-Only a confirmed HTTP 401 is treated as an invalid token. Network failure or timeout means the token was **not verified**, not that it was incorrect.
