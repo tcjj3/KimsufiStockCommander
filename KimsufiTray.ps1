@@ -711,7 +711,7 @@ function Invoke-AdminAction([string]$ActionLabel, [string]$Path) {
     Start-AdminPost $ActionLabel $Path (Get-EffectiveApiToken)
 }
 
-try { Start-CommanderBackend }try { Start-CommanderBackend } catch {
+try { Start-CommanderBackend } catch {
     [System.Windows.Forms.MessageBox]::Show("启动本地 Commander 失败：$($_.Exception.Message)`nTray 仍会继续运行并尝试连接 $BaseUrl", "Kimsufi Tray") | Out-Null
 }
 
@@ -752,7 +752,7 @@ function Update-ConnectionState([bool]$Connected) {
     $notify.Text = if ($Connected) { 'Kimsufi Stock Commander · connected' } else { 'Kimsufi Stock Commander · disconnected' }
 }
 
-# Network completion pump.# Network completion pump. This timer never performs network I/O itself; it only
+# Network completion pump. This timer never performs network I/O itself; it only
 # consumes already-completed .NET Tasks and invokes their callbacks on the UI thread.
 $networkPump = New-Object System.Windows.Forms.Timer
 $networkPump.Interval = 100
