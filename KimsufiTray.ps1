@@ -21,7 +21,7 @@ $cfg = [ordered]@{
     allowStopBackend = $true
     requestTimeoutSeconds = 3
     notificationPollMs = 3000
-    apiTokenEnv = "KSC_READ_TOKEN"
+    apiTokenEnv = "KSC_API_TOKEN"
 }
 if (Test-Path -LiteralPath $ConfigPath) {
     try {
