@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$InstallPath = "",
     [switch]$KeepSource
 )
