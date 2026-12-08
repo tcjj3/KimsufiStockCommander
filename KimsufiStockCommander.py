@@ -972,6 +972,7 @@ class Commander:
         return sorted((self.data / "receipts").glob(f"{h}-success-*.txt"))
 
     def _reconcile_persistent_safety_state(self) -> None:
+        financial_uncertainty = False
         for tid, target in self.targets.items():
             target.setdefault("productFamily", "eco")
             target.setdefault("category", "kimsufi")
@@ -1006,11 +1007,20 @@ class Commander:
                     "The previous checkout result may be ambiguous.\n",
                 )
             if review_path.exists():
+                financial_uncertainty = True
                 target["review"] = True
+                target["autoOrder"] = False
+                target["lastOrderResult"] = "review"
                 try:
                     target["reviewReason"] = review_path.read_text(encoding="utf-8")[:4000]
                 except Exception:
                     target["reviewReason"] = "Persistent review lock exists."
+
+        if financial_uncertainty:
+            # REVIEW represents account-level financial uncertainty. A restart
+            # must not allow unrelated targets to resume automatic purchases
+            # while any prior checkout still requires human verification.
+            self.settings["autoOrderArmed"] = False
 
     def _reconcile_budget_ledger(self) -> None:
         """Rebuild missing budget entries from durable success receipts.
