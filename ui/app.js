@@ -24,7 +24,6 @@ function storedReadCredential(){
   if(local)return {token:local,remember:true,legacy:false};
   return legacyStoredCredential();
 }
-function storedAdminToken(){return sessionStorage.getItem('kscAdminToken')||''}
 function clearLegacyToken(){sessionStorage.removeItem('kscApiToken');localStorage.removeItem('kscApiToken')}
 function setStoredReadToken(token,remember){
   sessionStorage.removeItem('kscReadToken');localStorage.removeItem('kscReadToken');clearLegacyToken();
@@ -1756,7 +1755,7 @@ $('#authConnect').addEventListener('click',async()=>{
   if(!v.ok){setAuthMessage(v.status===401?'Token 无效，请检查后重试。':'无法验证 Token，请检查网络或后端状态。','error');return}
   const remember=$('#rememberApiToken').checked;
   applyValidatedIdentity(token,v.data,{remember,source:'manual'});
-  if(v.data.role==='admin'&&v.data.authMode!=='legacy-single'&&remember)toast('Admin Token 仅保存到本次会话，不会写入 localStorage');
+  if(remember)toast('API Token 已保存在此浏览器');
   $('#apiTokenInput').value='';syncAuthConnectButton();setAuthMessage('');updateAuthUi();$('#authDialog').close();finishAuthWait();
   void refreshState(true);void refreshAnalytics();
 });
