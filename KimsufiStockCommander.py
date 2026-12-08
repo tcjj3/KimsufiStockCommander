@@ -9107,7 +9107,10 @@ class Handler(BaseHTTPRequestHandler):
             elif p.path == "/api/diagnostics/public-cloud-compat":
                 self._send_json(self.commander.public_cloud_compatibility_audit())
             elif p.path == "/api/target/clear-review":
-                self._send_json({"target": self.commander.clear_review(str(payload.get("id", "")))})
+                self._send_json({"target": self.commander.clear_review(
+                    str(payload.get("id", "")),
+                    str(payload.get("resolution", "")),
+                )})
             else:
                 self._send_json({"error": "not found"}, 404)
         except (ValueError, KeyError) as e:
