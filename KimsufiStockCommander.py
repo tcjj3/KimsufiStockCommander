@@ -1019,6 +1019,9 @@ class Commander:
                 valid.append(receipt)
         return valid, malformed
 
+    def _valid_success_receipts(self, target_id: str) -> list[Path]:
+        return self._partition_success_receipts(target_id)[0]
+
     def _apply_receipt_quota_to_target(
         self, target_id: str, target: dict[str, Any]
     ) -> tuple[list[Path], list[tuple[Path, str]]]:
@@ -5638,14 +5641,14 @@ class Commander:
         # First recover every already-durable receipt into the budget ledger.
         # Transactional reconciliation leaves RAM unchanged if disk persistence fails.
         self._reconcile_budget_ledger()
-        receipts = self._receipt_glob(target_id)
+        receipts = self._valid_success_receipts(target_id)
 
         if resolution == "order_confirmed":
             has_unaccounted_receipt = len(receipts) > completed_before
             has_current_receipt = self._active_attempt_has_success_receipt(target_id, receipts)
             if malformed_before or (not has_unaccounted_receipt and not has_current_receipt):
                 self._manual_review_success_receipt(target_id)
-                receipts = self._receipt_glob(target_id)
+                receipts = self._valid_success_receipts(target_id)
 
         # No REVIEW may be cleared while durable success evidence is absent from
         # the durable financial ledger.
@@ -6679,7 +6682,7 @@ class Commander:
             )
             with self.state_lock:
                 tt = self.targets[target_id]
-                completed = max(int(tt.get("completedQty",0) or 0)+1, len(self._receipt_glob(target_id)))
+                completed = max(int(tt.get("completedQty",0) or 0)+1, len(self._valid_success_receipts(target_id)))
                 tt["completedQty"] = completed
                 tt["lastOrderResult"] = "success"
                 tt["lastOrderAt"] = stamp
@@ -6823,7 +6826,7 @@ class Commander:
             )
             with self.state_lock:
                 tt = self.targets[target_id]
-                completed = max(int(tt.get("completedQty", 0) or 0) + 1, len(self._receipt_glob(target_id)))
+                completed = max(int(tt.get("completedQty", 0) or 0) + 1, len(self._valid_success_receipts(target_id)))
                 tt["completedQty"] = completed
                 tt["lastOrderResult"] = "success"
                 tt["lastOrderAt"] = stamp
@@ -7008,7 +7011,7 @@ class Commander:
             )
             with self.state_lock:
                 tt = self.targets[target_id]
-                completed = max(int(tt.get("completedQty", 0) or 0) + 1, len(self._receipt_glob(target_id)))
+                completed = max(int(tt.get("completedQty", 0) or 0) + 1, len(self._valid_success_receipts(target_id)))
                 tt["completedQty"] = completed
                 tt["lastOrderResult"] = "success"
                 tt["lastOrderAt"] = stamp
