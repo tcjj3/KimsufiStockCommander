@@ -43,12 +43,17 @@ def make_commander():
 def test_success_disables_target_and_persists_receipt():
     td, c, tid = make_commander()
     calls = {'n': 0}
+    captured = {}
     def ok_cli(args, timeout=90):
         calls['n'] += 1
+        captured['args'] = list(args)
         return CommandResult(0, '> order completed: https://example.invalid/order\n', args)
     c.run_cli = ok_cli
     c.maybe_order(tid, 'gra')
     assert calls['n'] == 1
+    assert '-d' in captured['args'], captured
+    assert captured['args'][captured['args'].index('-d') + 1] == 'gra', captured
+    assert '--datacenter' not in captured['args'], captured
     assert c.targets[tid]['completedQty'] == 1
     assert c.targets[tid]['autoOrder'] is False
     assert not c._active_order_path(tid).exists()
