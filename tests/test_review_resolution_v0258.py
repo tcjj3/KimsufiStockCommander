@@ -19,7 +19,8 @@ assert '确认已成交 · 登记并解除 REVIEW' in html
 assert "resolution:'no_order'" in js
 assert "resolution:'order_confirmed'" in js
 assert "$('#confirmReviewOrder').disabled=!t.review" in js
-assert '本次 REVIEW 没有产生订单/付款' in js
+assert '本次 REVIEW 没有产生新的订单/付款' in js
+assert '不会凭空创建 success receipt' in js
 assert '本次 REVIEW 确实产生了订单/付款' in js
 
 # The old ambiguous one-button contract must not return.
