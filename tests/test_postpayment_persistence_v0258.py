@@ -60,7 +60,23 @@ def test_vps_postpayment_persistence_failure_stays_fail_closed():
         assert c.settings["autoOrderArmed"] is False
         assert c.targets[tid]["completedQty"] == 0, "quota cannot be claimed durable when target persistence did not complete"
 
-        # Durable receipt + active marker must block a future automatic retry.
+        # While REVIEW exists, the ambiguity gate wins and blocks all retries.
+        allowed, synced = c._sync_persistent_order_state(tid)
+        assert allowed is False
+        assert synced["review"] is True
+
+        # After the operator clears REVIEW, durable receipts are reconciled before
+        # any new checkout can occur, so the confirmed order closes the quota.
+        c.clear_review(tid)
+        c.settings["autoOrderArmed"] = True
+        c.targets[tid]["autoOrder"] = True
+        allowed, synced = c._sync_persistent_order_state(tid)
+        assert allowed is False
+        assert synced["review"] is True
+
+        c.clear_review(tid)
+        c.settings["autoOrderArmed"] = True
+        c.targets[tid]["autoOrder"] = True
         allowed, synced = c._sync_persistent_order_state(tid)
         assert allowed is False
         assert synced["completedQty"] >= 1
