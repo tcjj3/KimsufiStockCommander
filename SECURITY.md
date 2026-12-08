@@ -12,7 +12,7 @@ The default server bind address is `127.0.0.1`. If you bind to `0.0.0.0` or anot
 
 HTTP does not encrypt Bearer Tokens. Across an untrusted network, use HTTPS or an encrypted tunnel.
 
-## Web/API authentication (v0.25.7+)
+## Web/API authentication (v0.25.8+)
 
 Authentication has one optional boundary only:
 
@@ -67,7 +67,14 @@ Do not commit credentials, populated `data/` directories, diagnostic bundles, lo
 
 Auto-ordering can create real paid orders. Use DEMO mode first. Keep the global auto-order switch disarmed until targets, quantity, datacenter policy, payment duration/mode and finite budget limits have been reviewed.
 
-Ambiguous checkout results intentionally enter REVIEW rather than retrying automatically.
+Ambiguous checkout results intentionally enter persistent REVIEW rather than retrying automatically. Entering or recovering REVIEW disarms the **global** AutoOrder switch because the uncertainty is account-level financial state, even though monitoring continues.
+
+REVIEW removal requires an explicit operator conclusion:
+
+- `no_order`: the ambiguous attempt did not create a new paid order;
+- `order_confirmed`: it did create an order/payment, and Commander must durably reconcile receipt, budget ledger and completed quantity before removing safety markers.
+
+Historical success receipts are validated before they count toward quota or budget. A truncated/malformed legacy receipt is treated as ambiguity, not success: it forces REVIEW and global AutoOrder disarm until explicitly resolved. Safety markers and success receipts are atomically published; financial ledger updates are copy-on-write.
 
 ## Reporting a vulnerability
 
