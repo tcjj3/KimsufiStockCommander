@@ -1164,6 +1164,21 @@ class Commander:
             atomic_write_json(self.budget_ledger_path, candidate)
             self.budget_ledger = candidate
 
+    def _remove_budget_entries_for_receipts(self, receipt_names: set[str]) -> None:
+        if not receipt_names:
+            return
+        candidate = [
+            entry for entry in self.budget_ledger
+            if not (
+                isinstance(entry, dict)
+                and str(entry.get("receipt", "")) in receipt_names
+            )
+        ]
+        if len(candidate) == len(self.budget_ledger):
+            return
+        atomic_write_json(self.budget_ledger_path, candidate)
+        self.budget_ledger = candidate
+
     def budget_summary(self) -> dict[str, Any]:
         policy = self.settings.get("budgetPolicy", {})
         currency = str(policy.get("currency", "EUR") or "EUR").upper()
@@ -5613,6 +5628,11 @@ class Commander:
                     "Cannot reconstruct a malformed confirmed-order receipt without "
                     "the surviving active-order marker."
                 )
+            # An older Commander may already have accepted a confirmation-truncated
+            # receipt into budget-ledger.json. Remove that stale accounting record
+            # transactionally before quarantining the evidence. REVIEW/active stay
+            # in place if this persistence step fails.
+            self._remove_budget_entries_for_receipts({malformed_path.name})
             self._quarantine_malformed_receipt(malformed_path, resolution)
 
         # First recover every already-durable receipt into the budget ledger.
