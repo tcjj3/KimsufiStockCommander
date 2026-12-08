@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.25.7-dev
+
+Regression sweep for authentication, pricing fallbacks, examples and test continuity.
+
+Highlights:
+
+- restore fail-closed startup: `authEnabled=true` now refuses to start when none of the explicitly configured Token variables contains a valid credential, instead of silently disabling authentication;
+- keep new single-token configs isolated from stale `KSC_READ_TOKEN` / `KSC_ADMIN_TOKEN` User variables while preserving explicit legacy-config compatibility;
+- classify only HTTP 401 as an invalid Token in Tray authentication probing; HTTP 403 is reported as an authenticated request being refused rather than a bad credential;
+- update the remote Tray example to `KSC_API_TOKEN`;
+- when the public pricing cart/API is unavailable, derive a clearly labeled display-only projection from catalog monthly price where possible; mandatory option pricing remains incomplete and `complete=false`, so unattended-order price preflight stays fail-closed;
+- replace obsolete Admin-verification regressions with single-token/network-semantics regressions;
+- add a Windows GitHub Actions regression workflow so the complete script suite is exercised after changes;
+- synchronize current-version and authentication documentation with the actual main-line behavior.
+
+
 ## v0.25.6-dev
 
 Authentication-model completion and legacy-token cleanup.
