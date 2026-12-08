@@ -5615,7 +5615,14 @@ class Commander:
             t = self.targets.get(target_id)
             if not t:
                 raise KeyError(target_id)
-            completed = max(int(t.get("completedQty", 0) or 0), receipt_count)
+            if malformed_before:
+                # Explicit human resolution closes the migration ambiguity. Older
+                # versions may already have counted a truncated success filename
+                # into completedQty, so reconcile this target back to the set of
+                # receipts that remain valid after quarantine/reconstruction.
+                completed = receipt_count
+            else:
+                completed = max(int(t.get("completedQty", 0) or 0), receipt_count)
             desired = max(1, int(t.get("desiredQty", 1) or 1))
             t["completedQty"] = completed
             t["review"] = False
