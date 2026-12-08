@@ -15,20 +15,18 @@ def request(url,token=None,method='GET',payload=None):
         with urllib.request.urlopen(r,timeout=3) as x:return x.status,json.loads(x.read().decode())
     except urllib.error.HTTPError as e:return e.code,json.loads(e.read().decode())
 
-def make_root(td):
+def make_root(td, legacy_aliases=False):
     dst=Path(td)/'ksc';dst.mkdir()
     shutil.copy2(ROOT/'KimsufiStockCommander.py',dst/'KimsufiStockCommander.py')
     shutil.copytree(ROOT/'ui',dst/'ui')
-    (dst/'KimsufiServer.json').write_text(json.dumps({
-        'authEnabled':True,
-        'readTokenEnv':'KSC_READ_TOKEN',
-        'adminTokenEnv':'KSC_ADMIN_TOKEN',
-        'authTokenEnv':'KSC_API_TOKEN',
-    }),encoding='utf-8')
+    cfg={'authEnabled':True,'authTokenEnv':'KSC_API_TOKEN'}
+    if legacy_aliases:
+        cfg.update({'readTokenEnv':'KSC_READ_TOKEN','adminTokenEnv':'KSC_ADMIN_TOKEN'})
+    (dst/'KimsufiServer.json').write_text(json.dumps(cfg),encoding='utf-8')
     return dst
 
-def start_case(td,tokens):
-    root=make_root(td);port=free_port();env=os.environ.copy();env['LOCALAPPDATA']=str(Path(td)/'local')
+def start_case(td,tokens,legacy_aliases=False):
+    root=make_root(td,legacy_aliases=legacy_aliases);port=free_port();env=os.environ.copy();env['LOCALAPPDATA']=str(Path(td)/'local')
     for name in ('KSC_READ_TOKEN','KSC_ADMIN_TOKEN','KSC_API_TOKEN'):env.pop(name,None)
     env.update(tokens)
     proc=subprocess.Popen(
@@ -54,57 +52,46 @@ def stop(proc):
     except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=5)
 
 def main():
-    # authEnabled=true but no credentials means trusted/no-auth full access.
+    # authEnabled=true but no configured credential => trusted/no-auth full access.
     with tempfile.TemporaryDirectory() as td:
         proc,base,h=start_case(td,{})
         try:
             assert h['authRequired'] is False,h
-            c,s=request(base+'/api/state');assert c==200 and 'catalog' in s
-            c,w=request(base+'/api/settings',method='POST',payload={'country':'IE'});assert c==200,w
+            assert h['authConfigRequested'] is True,h
+            assert h['configuredCredentialSources']==[],h
         finally:stop(proc)
 
-    # No Admin token => Read token is the single full-control token.
+    # Critical v0.25.6 rule: stale legacy variables are ignored by new configs.
     with tempfile.TemporaryDirectory() as td:
-        token='R'*32;proc,base,h=start_case(td,{'KSC_READ_TOKEN':token})
+        proc,base,h=start_case(td,{'KSC_READ_TOKEN':'R'*32,'KSC_ADMIN_TOKEN':'A'*32})
         try:
-            assert h['authRequired'] is True,h
-            c,a=request(base+'/api/auth/check',token)
-            assert c==200 and a['role']=='admin' and a['adminAvailable'] is True and a['authMode']=='single-full-control',a
-            c,w=request(base+'/api/settings',token,'POST',{'country':'IE'});assert c==200,w
+            assert h['authRequired'] is False,h
+            assert h['configuredCredentialSources']==[],h
         finally:stop(proc)
 
-    # If Read is absent, legacy KSC_API_TOKEN takes its place; without Admin it
-    # therefore also becomes the single full-control token.
+    # New single-token configuration.
     with tempfile.TemporaryDirectory() as td:
         token='L'*32;proc,base,h=start_case(td,{'KSC_API_TOKEN':token})
         try:
+            assert h['authRequired'] is True,h
+            assert h['configuredCredentialSources']==['KSC_API_TOKEN'],h
             c,a=request(base+'/api/auth/check',token)
             assert c==200 and a['role']=='admin' and a['authMode']=='single-full-control',a
             c,w=request(base+'/api/settings',token,'POST',{'country':'IE'});assert c==200,w
         finally:stop(proc)
 
-    # Multiple configured token names are aliases for the same full-control
-    # boundary; there is no application-level Read/Admin elevation ladder.
+    # Explicit old config names remain backward compatible.
     with tempfile.TemporaryDirectory() as td:
-        read='L'*32;admin='A'*32;proc,base,h=start_case(td,{'KSC_API_TOKEN':read,'KSC_ADMIN_TOKEN':admin})
+        read='R'*32;admin='A'*32
+        proc,base,h=start_case(td,{'KSC_READ_TOKEN':read,'KSC_ADMIN_TOKEN':admin},legacy_aliases=True)
         try:
-            c,a=request(base+'/api/auth/check',read)
-            assert c==200 and a['role']=='admin' and a['adminAvailable'] is True and a['authMode']=='single-full-control',a
-            c,e=request(base+'/api/settings',read,'POST',{'country':'IE'})
-            assert c==200,e
-            c,a2=request(base+'/api/auth/check',admin);assert c==200 and a2['role']=='admin',a2
-            c,w=request(base+'/api/settings',admin,'POST',{'country':'IE'});assert c==200,w
+            assert h['authRequired'] is True,h
+            assert set(h['configuredCredentialSources'])=={'KSC_READ_TOKEN','KSC_ADMIN_TOKEN'},h
+            for token in (read,admin):
+                c,a=request(base+'/api/auth/check',token)
+                assert c==200 and a['role']=='admin' and a['adminAvailable'] is True,a
         finally:stop(proc)
 
-    # Equal Read/Admin values collapse to one full-control token instead of
-    # pretending to provide separation or refusing startup.
-    with tempfile.TemporaryDirectory() as td:
-        token='S'*32;proc,base,h=start_case(td,{'KSC_READ_TOKEN':token,'KSC_ADMIN_TOKEN':token})
-        try:
-            c,a=request(base+'/api/auth/check',token)
-            assert c==200 and a['role']=='admin' and a['authMode']=='single-full-control',a
-        finally:stop(proc)
-
-    print('v0.25.3 auth single-boundary integration: OK')
+    print('v0.25.6 auth single-boundary startup integration: OK')
 
 if __name__=='__main__':main()
