@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.25.8-dev
+
+Historical regression recovery and order-state durability hardening.
+
+Highlights:
+
+- reconstruct historical failure modes from the original watcher through v0.25.x and pin them to executable regression tests;
+- make safety-marker and success-receipt publication atomic (same-directory temp + fsync + replace), eliminating partial final-file crash windows;
+- validate historical success receipts before using them for quota or budget accounting; malformed legacy receipts force persistent REVIEW and global AutoOrder disarm;
+- add explicit REVIEW resolution: `no_order` vs `order_confirmed`; confirmed orders without a durable success receipt are reconstructed from the surviving active marker before safety locks can be removed;
+- reconcile receipt-derived budget entries transactionally before clearing REVIEW, and remove stale ledger entries when resolving malformed legacy receipts;
+- make budget-ledger append/rebuild copy-on-write so failed persistence cannot leave RAM claiming a ledger entry is durable;
+- restore account-level AutoOrder disarm when REVIEW/active markers are recovered after restart, and converge receipt-complete targets immediately to `quota_reached`;
+- treat active-marker writes, pre-run audit-log writes, and provable CLI spawn failures as deterministic precheckout failures rather than false financial REVIEW;
+- preserve active marker + REVIEW for unknown Commander/child-process failures that cannot prove checkout did not begin;
+- enforce validated-receipt quota accounting across startup, target re-add, and post-success updates;
+- add end-to-end regressions for exact duration/mode price preflight, capped unknown configuration price, mandatory option families, delayed 72H availability, Eco/VPS aggregate no-fanout behavior, snapshot stale-write races, stable `-d` notifier contract, post-payment persistence, and legacy malformed receipt migration;
+- add a second CI pass that discovers and executes every zero-argument `test_*` function so regression functions cannot silently exist without being run.
+
+
 ## v0.25.7-dev
 
 Regression sweep for authentication, pricing fallbacks, examples and test continuity.
