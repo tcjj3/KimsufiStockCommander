@@ -971,6 +971,51 @@ class Commander:
         h = self._target_hash(target_id)
         return sorted((self.data / "receipts").glob(f"{h}-success-*.txt"))
 
+    def _success_receipt_validation_error(self, receipt: Path, target_id: str) -> str:
+        """Return an empty string only for a minimally complete historical receipt."""
+        try:
+            text = receipt.read_text(encoding="utf-8", errors="replace")
+        except Exception as e:
+            return f"unreadable:{type(e).__name__}:{e}"
+        lines = text.splitlines()
+        if not lines or lines[0].strip() != "SUCCESS":
+            return "missing_SUCCESS_header"
+        fields: dict[str, str] = {}
+        for line in lines[1:]:
+            if "=" in line:
+                key, value = line.split("=", 1)
+                fields[key.strip()] = value.strip()
+        if str(fields.get("Target", "")) != str(target_id):
+            return "target_mismatch"
+        if not str(fields.get("Currency", "")).strip():
+            return "currency_missing"
+        raw_reserve = str(fields.get("BudgetReserve", "")).strip()
+        try:
+            reserve = float(raw_reserve)
+        except (TypeError, ValueError):
+            return "budget_reserve_missing_or_invalid"
+        if not math.isfinite(reserve) or reserve < 0:
+            return "budget_reserve_invalid"
+        return ""
+
+    def _partition_success_receipts(self, target_id: str) -> tuple[list[Path], list[tuple[Path, str]]]:
+        valid: list[Path] = []
+        malformed: list[tuple[Path, str]] = []
+        for receipt in self._receipt_glob(target_id):
+            error = self._success_receipt_validation_error(receipt, target_id)
+            if error:
+                malformed.append((receipt, error))
+            else:
+                valid.append(receipt)
+        return valid, malformed
+
+    def _quarantine_malformed_receipt(self, receipt: Path, resolution: str) -> Path:
+        quarantine = receipt.with_name(
+            f"{receipt.name}.review-{resolution}-{uuid.uuid4().hex}.invalid"
+        )
+        os.replace(receipt, quarantine)
+        return quarantine
+
     def _reconcile_persistent_safety_state(self) -> None:
         financial_uncertainty = False
         for tid, target in self.targets.items():
@@ -985,7 +1030,7 @@ class Commander:
                     str(target.get("priceDuration", "")) == str(self.settings["orderDefaults"].get("priceDuration", ""))
                     and str(target.get("priceMode", "")) == str(self.settings["orderDefaults"].get("priceMode", ""))
                 )
-            receipts = self._receipt_glob(tid)
+            receipts, malformed_receipts = self._partition_success_receipts(tid)
             target["completedQty"] = max(int(target.get("completedQty", 0)), len(receipts))
             desired = max(1, int(target.get("desiredQty", 1) or 1))
             if int(target["completedQty"]) >= desired:
@@ -998,6 +1043,20 @@ class Commander:
                     target["lastOrderResult"] = "quota_reached"
             review_path = self._review_lock_path(tid)
             active_path = self._active_order_path(tid)
+            if malformed_receipts and not review_path.exists():
+                details = ", ".join(
+                    f"{path.name} ({error})" for path, error in malformed_receipts
+                )
+                durable_write_text(
+                    review_path,
+                    "REVIEW REQUIRED\n"
+                    f"Recovered at={now_iso()}\n"
+                    f"Target={tid}\n"
+                    "Malformed historical success receipt detected. Its existence "
+                    "cannot safely mean either paid-success or no-order without "
+                    "operator verification.\n"
+                    f"Receipt(s): {details}\n",
+                )
             if active_path.exists() and not review_path.exists():
                 durable_write_text(
                     review_path,
@@ -5498,6 +5557,21 @@ class Commander:
 
         completed_before = int(t0.get("completedQty", 0) or 0)
 
+        valid_before, malformed_before = self._partition_success_receipts(target_id)
+        if malformed_before:
+            if len(malformed_before) != 1:
+                raise RuntimeError(
+                    "Cannot resolve REVIEW automatically: multiple malformed success "
+                    "receipts require manual forensic reconciliation."
+                )
+            malformed_path, _ = malformed_before[0]
+            if resolution == "order_confirmed" and not self._active_order_path(target_id).exists():
+                raise RuntimeError(
+                    "Cannot reconstruct a malformed confirmed-order receipt without "
+                    "the surviving active-order marker."
+                )
+            self._quarantine_malformed_receipt(malformed_path, resolution)
+
         # First recover every already-durable receipt into the budget ledger.
         # Transactional reconciliation leaves RAM unchanged if disk persistence fails.
         self._reconcile_budget_ledger()
@@ -5506,7 +5580,7 @@ class Commander:
         if resolution == "order_confirmed":
             has_unaccounted_receipt = len(receipts) > completed_before
             has_current_receipt = self._active_attempt_has_success_receipt(target_id, receipts)
-            if not has_unaccounted_receipt and not has_current_receipt:
+            if malformed_before or (not has_unaccounted_receipt and not has_current_receipt):
                 self._manual_review_success_receipt(target_id)
                 receipts = self._receipt_glob(target_id)
 
@@ -6188,7 +6262,26 @@ class Commander:
                         t["lastOrderResult"] = "review"
             return False, dict(self.targets.get(target_id) or {})
 
-        receipts = self._receipt_glob(target_id)
+        receipts, malformed_receipts = self._partition_success_receipts(target_id)
+        if malformed_receipts:
+            reason = (
+                "Malformed historical success receipt requires manual REVIEW: "
+                + ", ".join(f"{p.name} ({err})" for p, err in malformed_receipts)
+            )
+            try:
+                self._enter_review(target_id, reason)
+            except Exception:
+                self.log_error(f"failed to persist malformed-receipt REVIEW {target_id}: {traceback.format_exc()}")
+                with self.state_lock:
+                    t = self.targets.get(target_id)
+                    if t:
+                        t["review"] = True
+                        t["reviewReason"] = reason
+                        t["lastOrderResult"] = "review"
+                        t["autoOrder"] = False
+                        self.settings["autoOrderArmed"] = False
+            return False, dict(self.targets.get(target_id) or {})
+
         with self.state_lock:
             t = self.targets.get(target_id)
             if not t:
