@@ -11,7 +11,7 @@ atomic_write_json=ksc.atomic_write_json
 durable_write_text=ksc.durable_write_text
 
 
-def seed_legacy_partial_receipt(root, *, tid, resolution_target=True):
+def seed_legacy_partial_receipt(root, *, tid, persisted_completed=0):
     c=Commander(root,demo=True)
     c.settings["autoOrderArmed"]=True
     c.targets[tid]={
@@ -19,7 +19,7 @@ def seed_legacy_partial_receipt(root, *, tid, resolution_target=True):
         "planCode":"legacy","name":"Legacy partial receipt",
         "memory":"ram","storage":"disk",
         "watch":True,"autoOrder":True,"review":False,
-        "desiredQty":1,"completedQty":0,
+        "desiredQty":1,"completedQty":persisted_completed,
         "resolvedPriceAmount":10.0,"resolvedPriceCurrency":"EUR",
     }
     atomic_write_json(c.settings_path,c.settings)
@@ -91,8 +91,9 @@ def test_no_order_legacy_partial_receipt_is_quarantined_without_success():
     with tempfile.TemporaryDirectory() as td:
         root=Path(td);(root/"ui").mkdir()
         tid="legacy-no-order|ram|disk"
-        partial=seed_legacy_partial_receipt(root,tid=tid)
+        partial=seed_legacy_partial_receipt(root,tid=tid,persisted_completed=1)
         c=Commander(root,demo=True)
+        assert c.targets[tid]["completedQty"]==1, c.targets[tid]
         result=c.clear_review(tid,"no_order")
 
         assert result["completedQty"]==0,result
