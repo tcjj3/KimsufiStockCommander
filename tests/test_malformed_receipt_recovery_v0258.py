@@ -37,7 +37,7 @@ def seed_legacy_partial_receipt(root, *, tid, persisted_completed=0):
     partial.write_text(
         "SUCCESS\n"
         "Time=2026-11-19T12:00:01+00:00\n"
-        f"Target={tid}\nCurrency=EUR\n",
+        f"Target={tid}\nCurrency=EUR\nBudgetReserve=11.00\n",
         encoding="utf-8",
     )
     return partial
@@ -59,6 +59,32 @@ def test_legacy_partial_receipt_forces_review_and_global_disarm():
         assert restarted._active_order_path(tid).exists()
         assert partial.exists()
         assert not any(x.get("receipt")==partial.name for x in restarted.budget_ledger)
+
+
+def test_readding_target_cannot_treat_malformed_receipt_as_quota():
+    with tempfile.TemporaryDirectory() as td:
+        root=Path(td);(root/"ui").mkdir()
+        tid="legacy-readd|ram|disk"
+        c=Commander(root,demo=True)
+        c.settings["autoOrderArmed"]=True
+        atomic_write_json(c.settings_path,c.settings)
+        partial=c.data/"receipts"/f"{c._target_hash(tid)}-success-001.txt"
+        partial.write_text(
+            "SUCCESS\nTime=2026-11-19T12:00:01+00:00\n"
+            f"Target={tid}\nCurrency=EUR\nBudgetReserve=11.00\n",
+            encoding="utf-8",
+        )
+
+        t=c.upsert_target({
+            "planCode":"legacy-readd","name":"Legacy re-add",
+            "memory":"ram","storage":"disk",
+            "watch":True,"autoOrder":True,"desiredQty":1,
+        })
+        assert t["completedQty"]==0,t
+        assert t["review"] is True,t
+        assert t["autoOrder"] is False,t
+        assert c.settings["autoOrderArmed"] is False
+        assert c._review_lock_path(tid).exists()
 
 
 def test_confirmed_legacy_partial_receipt_is_quarantined_and_rebuilt():
@@ -108,6 +134,7 @@ def test_no_order_legacy_partial_receipt_is_quarantined_without_success():
 
 if __name__=="__main__":
     test_legacy_partial_receipt_forces_review_and_global_disarm()
+    test_readding_target_cannot_treat_malformed_receipt_as_quota()
     test_confirmed_legacy_partial_receipt_is_quarantined_and_rebuilt()
     test_no_order_legacy_partial_receipt_is_quarantined_without_success()
     print("v0.25.8 malformed historical receipt recovery regression: OK")
