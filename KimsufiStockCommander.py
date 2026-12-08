@@ -6902,12 +6902,43 @@ class Commander:
             args.append("--auto-pay")
 
         stamp = now_iso()
-        with self.orders_path.open("a", encoding="utf-8") as f:
-            f.write("\n" + "=" * 70 + "\n")
-            f.write(
-                f"{stamp}\nTarget: {target_id}\nCommand: {format_command(args)}\n"
-                f"BudgetReserve: {budget_info.get('reservedAmount', 0):.2f} {budget_info.get('currency', '')}\n"
+        try:
+            with self.orders_path.open("a", encoding="utf-8") as f:
+                f.write("\n" + "=" * 70 + "\n")
+                f.write(
+                    f"{stamp}\nTarget: {target_id}\nCommand: {format_command(args)}\n"
+                    f"BudgetReserve: {budget_info.get('reservedAmount', 0):.2f} {budget_info.get('currency', '')}\n"
+                )
+                f.flush()
+        except Exception as e:
+            # No notifier/cart call has happened yet. This is a deterministic
+            # local precheckout failure, not a financially ambiguous result.
+            if _storage_capacity_error(e):
+                self._mark_storage_fault(e, "Eco precheckout order-log write")
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["autoOrder"] = False
+                    tt["lastOrderResult"] = "precheckout_log_write_failed"
+                    tt["lastError"] = f"{type(e).__name__}: {e}"[:1600]
+                    try:
+                        atomic_write_json(self.targets_path, self.targets)
+                    except Exception as persist_error:
+                        if _storage_capacity_error(persist_error):
+                            self._mark_storage_fault(persist_error, "Eco precheckout failure persistence")
+                        else:
+                            self.log_error(
+                                f"Eco precheckout failure persistence {target_id}: "
+                                f"{type(persist_error).__name__}: {persist_error}"
+                            )
+            try:
+                active.unlink(missing_ok=True)
+            except Exception:
+                pass
+            self.log_error(
+                f"Eco precheckout order-log write {target_id}: {type(e).__name__}: {e}"
             )
+            return
 
         try:
             r = self.run_cli(args, timeout=180)
