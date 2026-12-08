@@ -17,7 +17,7 @@ def req(url,token=None,json_mode=True):
     except urllib.error.HTTPError as e:return e.code,json.loads(e.read().decode())
 def main():
     with tempfile.TemporaryDirectory() as td:
-        Handler.commander=FakeCommander(td);Handler.auth_enabled=True;Handler.read_token='';Handler.admin_token='';Handler.legacy_token='A'*32;Handler.auth_mode='legacy-single'
+        Handler.commander=FakeCommander(td);Handler.auth_enabled=True;Handler.read_token='';Handler.admin_token='';Handler.legacy_token='A'*32;Handler.auth_mode='single-full-control';Handler.auth_config_requested=True;Handler.configured_credential_sources=('KSC_API_TOKEN',)
         srv=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=srv.serve_forever,daemon=True).start();base=f'http://127.0.0.1:{srv.server_address[1]}'
         try:
             c,h=req(base+'/api/health');assert c==200 and h['authRequired'] and not h['authenticated'] and 'secretMetric' not in h
@@ -28,5 +28,5 @@ def main():
             c,h2=req(base+'/api/health','A'*32);assert h2['secretMetric']==123 and h2['authenticated']
             c,body=req(base+'/app.js',None,False);assert c==200 and 'public shell' in body
         finally:srv.shutdown();srv.server_close()
-    print('v0.20 API auth tests: OK')
+    print('v0.25.6 API auth compatibility tests: OK')
 if __name__=='__main__':main()
