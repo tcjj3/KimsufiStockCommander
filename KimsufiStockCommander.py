@@ -4499,9 +4499,10 @@ class Commander:
                 )
                 aggregate_rules = normalize_vps_aggregated_datacenter_rules(aggregate_raw)
             except Exception as e:
-                # Keep the old per-plan probe as a compatibility fallback.  This
-                # also protects other OVH regions if the aggregated endpoint
-                # temporarily lags the single-plan endpoint.
+                # Bulk catalog refresh deliberately does NOT fall back to one
+                # availability request per plan. A single aggregate failure is
+                # represented as unknown availability for this refresh; selected
+                # targets can still use their narrow polling/preflight path later.
                 aggregate_error = str(e)
 
         def build(plan: dict[str, Any]) -> dict[str, Any]:
