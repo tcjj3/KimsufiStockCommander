@@ -1,9 +1,22 @@
-# Kimsufi Stock Commander v0.24.0-dev
+# Kimsufi Stock Commander v0.25.7-dev
 
 这是基于原来的 `watch-kimsufi-autoorder-P1Y.ps1` 持续演化的本地可视化控制台。
 
 > 稳定 Release：**v0.21.11**  
-> 当前 main 开发线：**v0.24.0-dev**
+> 当前 main 开发线：**v0.25.7-dev**
+
+## v0.25.7-dev：回归收口 / 单 Token / 价格降级展示
+
+当前 main 的应用层鉴权已经收敛为一个可选边界：
+
+- 本机或可信 VPN/LAN 内部若不需要 Commander 再套认证，保持 `authEnabled=false`；
+- 需要鉴权时使用单一 `KSC_API_TOKEN`；所有被接受的 Token 权限相同；
+- `authEnabled=true` 且配置的 Token 缺失/无效时直接拒绝启动，绝不静默降级为无鉴权；
+- `generate-api-token.ps1` 默认只生成并打印 Token，不写 Windows User Environment；只有显式 `-SetUserEnvironment` 才持久化，`-ClearUserEnvironment` 可清理历史 KSC Token 变量；
+- VPS/Bare Metal 的 public pricing cart 临时不可用时，界面可基于 catalog 月价显示明确标记的参考投影；该数据始终 `complete=false`，不会作为自动下单价格确认；
+- Windows 回归 CI 会执行完整 `tests/test_*.py`，防止旧 Read/Admin、库存语义、REVIEW/数量/价格等行为被后续改动悄悄复活。
+
+> 下方 v0.21.x 的 Read/Admin 与 Step-up 章节仅用于**历史版本说明**；不要把其中的双 Token 配置用于当前 main。
 
 ## v0.24.0-dev：Public Cloud Compute / GPU 库存层
 
