@@ -1,24 +1,27 @@
 ﻿# Kimsufi Stock Commander token helper
 # Compatible with Windows PowerShell 5.1 and PowerShell 7.
 #
-# Default behavior:
-#   generate Read + Admin tokens and write them to the current user's
-#   environment variables.
+# v0.25.6 security model:
+#   - one optional API authentication boundary;
+#   - any configured KSC_*_TOKEN is full-control;
+#   - no Read/Admin privilege ladder;
+#   - default generation NEVER modifies persistent User environment.
 #
 # Examples:
 #   powershell -File .\generate-api-token.ps1
-#   powershell -File .\generate-api-token.ps1 -Role Read
-#   powershell -File .\generate-api-token.ps1 -Role Admin -NoSetUserEnvironment
+#   powershell -File .\generate-api-token.ps1 -SetUserEnvironment
+#   powershell -File .\generate-api-token.ps1 -Name KSC_READ_TOKEN
+#   powershell -File .\generate-api-token.ps1 -ClearUserEnvironment
 #
-# We intentionally parse $args manually instead of using a parameter block.
-# This avoids a Windows PowerShell 5.1 parameter-binding edge case where
-# a role parameter next to a switch can be coerced into a value such as
-# "Both False" before validation.
+# Legacy -Role Read/Admin/Both/Legacy remains accepted only for compatibility.
+# It no longer implies different permissions.
 
 $ErrorActionPreference = "Stop"
 
-$Role = "Both"
-$SetUserEnvironment = $true
+$TokenName = "KSC_API_TOKEN"
+$SetUserEnvironment = $false
+$ClearUserEnvironment = $false
+$LegacyRole = ""
 
 function Convert-ToBoolean([string]$Value) {
   if($null -eq $Value) { return $true }
@@ -38,10 +41,23 @@ function Convert-ToBoolean([string]$Value) {
 for($i = 0; $i -lt $args.Count; $i++) {
   $arg = [string]$args[$i]
   switch -Regex ($arg) {
+    '^-Name$' {
+      if($i + 1 -ge $args.Count) { throw "-Name 后需要环境变量名。" }
+      $i++
+      $TokenName = [string]$args[$i]
+      continue
+    }
     '^-Role$' {
       if($i + 1 -ge $args.Count) { throw "-Role 后需要 Read、Admin、Both 或 Legacy。" }
       $i++
-      $Role = [string]$args[$i]
+      $LegacyRole = [string]$args[$i]
+      switch($LegacyRole.Trim().ToLowerInvariant()) {
+        'read'   { $TokenName = "KSC_READ_TOKEN" }
+        'admin'  { $TokenName = "KSC_ADMIN_TOKEN" }
+        'legacy' { $TokenName = "KSC_API_TOKEN" }
+        'both'   { $TokenName = "KSC_API_TOKEN" }
+        default  { throw "无效 Role '$LegacyRole'。兼容值：Read、Admin、Both、Legacy。" }
+      }
       continue
     }
     '^-SetUserEnvironment$' {
@@ -57,20 +73,22 @@ for($i = 0; $i -lt $args.Count; $i++) {
       $SetUserEnvironment = $false
       continue
     }
+    '^-ClearUserEnvironment$' {
+      $ClearUserEnvironment = $true
+      continue
+    }
     '^-Help$|^--help$|^-h$|^/\?$' {
       Write-Host "Kimsufi Stock Commander Token Generator" -ForegroundColor Cyan
       Write-Host ""
-      Write-Host "默认：生成 Read + Admin Token，并写入当前用户环境变量。"
+      Write-Host "默认：生成一个 KSC_API_TOKEN，仅打印，不修改持久环境。" -ForegroundColor Green
       Write-Host ""
       Write-Host "用法："
       Write-Host "  powershell -File .\generate-api-token.ps1"
-      Write-Host "  powershell -File .\generate-api-token.ps1 -Role Read"
-      Write-Host "  powershell -File .\generate-api-token.ps1 -Role Admin"
-      Write-Host "  powershell -File .\generate-api-token.ps1 -Role Both"
-      Write-Host "  powershell -File .\generate-api-token.ps1 -Role Legacy"
-      Write-Host "  powershell -File .\generate-api-token.ps1 -NoSetUserEnvironment"
+      Write-Host "  powershell -File .\generate-api-token.ps1 -SetUserEnvironment"
+      Write-Host "  powershell -File .\generate-api-token.ps1 -Name KSC_READ_TOKEN"
+      Write-Host "  powershell -File .\generate-api-token.ps1 -ClearUserEnvironment"
       Write-Host ""
-      Write-Host "兼容：-SetUserEnvironment、-SetUserEnvironment Yes/No。"
+      Write-Host "兼容：-Role Read/Admin/Both/Legacy。所有 Token 权限完全相同。"
       exit 0
     }
     default {
@@ -79,18 +97,18 @@ for($i = 0; $i -lt $args.Count; $i++) {
   }
 }
 
-$validRoles = @('Read', 'Admin', 'Both', 'Legacy')
-$canonicalRole = $null
-foreach($candidate in $validRoles) {
-  if($candidate.Equals($Role, [System.StringComparison]::OrdinalIgnoreCase)) {
-    $canonicalRole = $candidate
-    break
+if($ClearUserEnvironment) {
+  foreach($name in @("KSC_API_TOKEN","KSC_READ_TOKEN","KSC_ADMIN_TOKEN")) {
+    [Environment]::SetEnvironmentVariable($name, $null, "User")
+    Remove-Item ("Env:" + $name) -ErrorAction SilentlyContinue
   }
+  Write-Host "已清除当前用户和当前 PowerShell 进程中的 KSC_API_TOKEN / KSC_READ_TOKEN / KSC_ADMIN_TOKEN。" -ForegroundColor Green
+  if($args.Count -eq 1) { exit 0 }
 }
-if($null -eq $canonicalRole) {
-  throw "无效 Role '$Role'。可用：Read、Admin、Both、Legacy。"
+
+if([string]::IsNullOrWhiteSpace($TokenName)) {
+  throw "Token 环境变量名不能为空。"
 }
-$Role = $canonicalRole
 
 function New-KscToken {
   $bytes = New-Object byte[] 32
@@ -99,31 +117,21 @@ function New-KscToken {
   return [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+','-').Replace('/','_')
 }
 
-function Emit-Token([string]$Name, [string]$Label) {
-  $token = New-KscToken
-  if($SetUserEnvironment) {
-    [Environment]::SetEnvironmentVariable($Name, $token, "User")
-    Write-Host "已写入当前用户环境变量 $Name。请重启 Commander/Tray 后生效。" -ForegroundColor Green
-  }
-  Write-Host ""
-  Write-Host "$Label ($Name)：" -ForegroundColor Cyan
-  Write-Host $token -ForegroundColor Yellow
+$token = New-KscToken
+
+if($SetUserEnvironment) {
+  [Environment]::SetEnvironmentVariable($TokenName, $token, "User")
+  Write-Host "已按显式要求写入当前用户环境变量 $TokenName。请重启 Commander/Tray 后生效。" -ForegroundColor Yellow
+} else {
+  Write-Host "未修改任何持久环境变量。" -ForegroundColor Green
 }
 
-if($Role -eq 'Read' -or $Role -eq 'Both') {
-  Emit-Token 'KSC_READ_TOKEN' 'Read Token'
-}
-if($Role -eq 'Admin' -or $Role -eq 'Both') {
-  Emit-Token 'KSC_ADMIN_TOKEN' 'Admin Token'
-}
-if($Role -eq 'Legacy') {
-  Emit-Token 'KSC_API_TOKEN' 'Legacy single Admin Token'
+if($LegacyRole) {
+  Write-Host "提示：-Role $LegacyRole 仅作为旧参数兼容；当前服务端不存在 Read/Admin 权限差异。" -ForegroundColor DarkYellow
 }
 
 Write-Host ""
-if($SetUserEnvironment) {
-  Write-Host "环境变量已写入当前用户。现有 Commander/Tray 进程不会自动看到新值，请完全重启它们。" -ForegroundColor Green
-} else {
-  Write-Host "本次仅生成 Token，没有修改用户环境变量。" -ForegroundColor DarkYellow
-}
-Write-Host "Read Token 可长期用于受信任客户端；Admin Token 建议只做临时提权，不写入 JSON。" -ForegroundColor DarkYellow
+Write-Host "API Token ($TokenName)：" -ForegroundColor Cyan
+Write-Host $token -ForegroundColor Yellow
+Write-Host ""
+Write-Host "当前模型：单层全权限 Token。可信 LAN/VPN 可直接关闭 authEnabled，不需要 Token。" -ForegroundColor DarkYellow
