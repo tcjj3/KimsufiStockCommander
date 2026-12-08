@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.25.5-dev
+
+Product price projection and kimsufi-notifier single-datacenter compatibility.
+
+Highlights:
+
+- when VPS/Bare Metal does not expose the globally selected checkout profile (for example P1Y/upfront12), compute a clearly labeled reference projection from the real P1M/default monthly price instead of showing `base_price_missing`;
+- keep projected prices `complete=false` / `estimateOnly=true`, so comparison UI improves without weakening unattended-order price preflight;
+- preserve projection source, month multiplier and option-completeness metadata for target rows;
+- classify OVH HTTP 400 `Custom field dedicated_datacenter is duplicated` as deterministic `upstream_configuration_rejected` instead of financial REVIEW;
+- add `fix-kimsufi-notifier-datacenter.ps1`, which backs up the configured executable, patches upstream auto-configuration to skip `dedicated_datacenter`, rebuilds with Go and reinstalls the binary at the same path;
+- add live-transcript regressions for the KS-B duplicated-datacenter failure and VPS 2027 monthly-to-annual reference projection.
+
 ## v0.25.4-dev
 
 Control-plane responsiveness and OVH request-storm fix.
