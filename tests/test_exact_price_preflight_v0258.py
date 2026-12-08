@@ -15,6 +15,7 @@ def test_exact_price_profile_blocks_checkout_before_cli_order():
         tid = "plan-v1|ram-x|disk-x"
         c.settings["autoOrderArmed"] = True
         c.settings["orderDefaults"]["autoPay"] = True
+        c.settings["orderDefaults"]["catalogMonthlyPriceCap"] = 0.0
         c.settings["budgetPolicy"].update({
             "enabled": True, "totalLimit": 1000.0,
             "baselineReserved": 0.0, "perOrderReserveCap": 1000.0,
