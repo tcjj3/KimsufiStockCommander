@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
-APP_VERSION = "0.25.4-dev"
+APP_VERSION = "0.25.5-dev"
 CATALOG_OPTION_CACHE_SCHEMA = 2
 DEFAULT_PORT = 8765
 PYTHON_BITS = struct.calcsize("P") * 8
@@ -2927,7 +2927,15 @@ class Commander:
         prices = list(data.get("prices", []) or [])
         base = next((x for x in prices if x.get("duration") == duration and x.get("mode") == mode), None)
         if base is None:
-            return {"complete": False, "reason": "base_price_missing", "amount": None, "currency": "", "options": []}
+            projected = self._project_product_checkout_from_monthly(
+                "baremetalServers", plan, data, duration, mode
+            )
+            projected["configurationSpecific"] = False
+            projected["projectionNote"] = (
+                "Requested Bare Metal checkout profile is unavailable; projection "
+                "uses the plan monthly baseline and mandatory monthly options."
+            )
+            return projected
         currency = str(base.get("currency") or "").upper()
         base_amount = float(base.get("amount") or 0)
         option_rows = list(data.get("options", []) or [])
@@ -3848,6 +3856,90 @@ class Commander:
             raise ValueError(f"{product} public pricing returned no usable rows")
         return rows
 
+    def _catalog_product_monthly_base(self, product: str, plan_code: str) -> tuple[float | None, str]:
+        rows = self.product_catalogs.get(product, []) if isinstance(self.product_catalogs, dict) else []
+        for row in rows or []:
+            if str(row.get("planCode", "")) != str(plan_code):
+                continue
+            try:
+                amount = None if row.get("monthlyPrice") is None else float(row.get("monthlyPrice"))
+            except (TypeError, ValueError):
+                amount = None
+            if amount is not None and amount >= 0:
+                return amount, str(row.get("currency", "") or "").upper()
+        return None, ""
+
+    def _project_product_checkout_from_monthly(
+        self, product: str, plan_code: str, data: dict[str, Any],
+        duration: str, mode: str,
+    ) -> dict[str, Any]:
+        """Display-only projection for an unsupported checkout profile."""
+        months = price_duration_months(duration)
+        if months is None:
+            return {"complete": False, "estimateOnly": False, "reason": "base_price_missing",
+                    "amount": None, "currency": "", "options": []}
+
+        prices = list(data.get("prices", []) or [])
+        monthly_base = next(
+            (x for x in prices if x.get("duration") == "P1M" and x.get("mode") == "default"),
+            None,
+        )
+        if monthly_base is not None:
+            base_monthly = float(monthly_base.get("amount") or 0)
+            currency = str(monthly_base.get("currency") or "").upper()
+            source = "P1M/default cart price"
+        else:
+            base_monthly, currency = self._catalog_product_monthly_base(product, plan_code)
+            source = "catalog monthly price"
+        if base_monthly is None:
+            return {"complete": False, "estimateOnly": False, "reason": "base_price_missing",
+                    "amount": None, "currency": "", "options": []}
+
+        mandatory = [x for x in (data.get("options", []) or []) if x.get("mandatory")]
+        by_family: dict[str, list[dict[str, Any]]] = {}
+        for opt in mandatory:
+            by_family.setdefault(str(opt.get("family") or "other"), []).append(opt)
+
+        option_monthly = 0.0
+        selected: list[dict[str, Any]] = []
+        incomplete_families: list[str] = []
+        for family, options in by_family.items():
+            candidates: list[tuple[float, dict[str, Any], dict[str, Any]]] = []
+            for opt in options:
+                pr = option_price_for_config(opt, "P1M", "default")
+                if pr is not None and (not currency or str(pr.get("currency") or "").upper() == currency):
+                    candidates.append((float(pr.get("amount") or 0), opt, pr))
+            if not candidates:
+                incomplete_families.append(family)
+                continue
+            candidates.sort(key=lambda x: (x[0], str(x[1].get("planCode", ""))))
+            amount, opt, pr = candidates[0]
+            option_monthly += amount
+            selected.append({
+                "family": family, "planCode": str(opt.get("planCode") or ""),
+                "name": str(opt.get("name") or ""), "amount": round(amount * months, 8),
+                "monthlyAmount": amount, "currency": currency or str(pr.get("currency") or "").upper(),
+                "duration": duration, "mode": mode,
+            })
+
+        total_monthly = base_monthly + option_monthly
+        return {
+            "complete": False, "estimateOnly": True,
+            "reason": "checkout_profile_unavailable_projected",
+            "amount": round(total_monthly * months, 8), "currency": currency,
+            "baseAmount": round(base_monthly * months, 8),
+            "optionAmount": round(option_monthly * months, 8),
+            "monthlyEquivalent": round(total_monthly, 8),
+            "projectionMonths": months,
+            "projectionSource": source,
+            "projectionSourceDuration": "P1M",
+            "projectionSourceMode": "default",
+            "requestedDuration": duration, "requestedMode": mode,
+            "optionEstimateComplete": not incomplete_families,
+            "incompleteOptionFamilies": incomplete_families,
+            "options": selected,
+        }
+
     def estimate_product_checkout(
         self, product: str, plan_code: str, duration: str, mode: str, *, force: bool = True
     ) -> dict[str, Any]:
@@ -3855,7 +3947,9 @@ class Commander:
         prices = list(data.get("prices", []) or [])
         base = next((x for x in prices if x.get("duration") == duration and x.get("mode") == mode), None)
         if base is None:
-            return {"complete": False, "reason": "base_price_missing", "amount": None, "currency": "", "options": []}
+            return self._project_product_checkout_from_monthly(
+                product, plan_code, data, duration, mode
+            )
         base_amount = float(base.get("amount") or 0)
         currency = str(base.get("currency") or "").upper()
         mandatory = [x for x in (data.get("options", []) or []) if x.get("mandatory")]
@@ -6441,6 +6535,31 @@ class Commander:
             self.log_event(
                 "ORDER_CATALOG_REJECTED", target_id, datacenter,
                 "OVH checkout explicitly rejected a plan missing from the current ecoProd catalog.",
+            )
+            return
+
+        # Upstream kimsufi-notifier bug: if dedicated_datacenter has one
+        # allowed value, its auto-config stage adds it before the later datacenter
+        # loop adds the same field again. OVH explicitly rejects the duplicate.
+        # This is deterministic HTTP 400 rejection, not a financial ambiguity.
+        duplicated_datacenter = bool(re.search(
+            r"(?is)Custom\s+field\s+dedicated_datacenter\s+is\s+duplicated",
+            text,
+        ))
+        if duplicated_datacenter:
+            active.unlink(missing_ok=True)
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["lastOrderAt"] = stamp
+                    tt["lastOrderResult"] = "upstream_configuration_rejected"
+                    tt["lastError"] = text[-4000:]
+                    tt["upstreamCompatibilityIssue"] = "kimsufi_notifier_duplicate_dedicated_datacenter"
+                    tt["autoOrder"] = False
+                    atomic_write_json(self.targets_path, self.targets)
+            self.log_event(
+                "ORDER_UPSTREAM_REJECTED", target_id, datacenter,
+                "kimsufi-notifier duplicated dedicated_datacenter; explicit OVH HTTP 400, no REVIEW required.",
             )
             return
 
