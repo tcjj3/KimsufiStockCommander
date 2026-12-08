@@ -123,21 +123,21 @@ function Test-CommanderSync {
             $token = Get-EffectiveApiToken
             if ([string]::IsNullOrWhiteSpace($token)) {
                 $script:ConnectionDetail = '未认证：未找到可用 KSC_*_TOKEN'
-                $script:AuthRole = ''; $script:AdminAvailable = $false; return $false
+                $script:AuthRole = ''; return $false
             }
             $check = Invoke-CommanderGetSync '/api/auth/check' $token
             if (-not [bool]$check.authenticated) {
-                $script:ConnectionDetail = '未认证：Token 被拒绝'; $script:AuthRole = ''; $script:AdminAvailable = $false; return $false
+                $script:ConnectionDetail = '未认证：Token 被拒绝'; $script:AuthRole = ''; return $false
             }
-            $script:AuthRole = 'admin'; $script:AdminAvailable = $true
+            $script:AuthRole = 'admin'
             $script:ConnectionDetail = '已连接 · API 全权限'
             return $true
         }
-        $script:AuthRole = 'admin'; $script:AdminAvailable = $true
+        $script:AuthRole = 'admin'
         $script:ConnectionDetail = '已连接 · API 未启用鉴权'
         return $true
     } catch {
-        $script:AuthRole = ''; $script:AdminAvailable = $false
+        $script:AuthRole = ''
         $script:ConnectionDetail = '未连接（自动重试）'; return $false
     }
 }
@@ -369,7 +369,6 @@ function Dispatch-HttpCompletion($Op, $Result) {
             if (-not $authRequired) {
                 $script:ProbeInFlight = $false
                 $script:AuthRole = "admin"
-                $script:AdminAvailable = $true
                 $script:ConnectionDetail = "已连接 · API 未启用鉴权"
                 Update-ConnectionState $true
                 return
