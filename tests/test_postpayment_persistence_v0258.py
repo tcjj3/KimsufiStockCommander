@@ -4,11 +4,25 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from KimsufiStockCommander import Commander, durable_write_text
+import KimsufiStockCommander as ksc
+
+Commander = ksc.Commander
+durable_write_text = ksc.durable_write_text
 
 
-def fail_ledger(*args, **kwargs):
-    raise OSError("simulated persistence failure after confirmed payment")
+def run_with_budget_write_failure(c, action):
+    original_atomic = ksc.atomic_write_json
+
+    def fail_budget_only(path, obj):
+        if Path(path) == c.budget_ledger_path:
+            raise OSError("simulated durable budget-ledger write failure")
+        return original_atomic(path, obj)
+
+    ksc.atomic_write_json = fail_budget_only
+    try:
+        action()
+    finally:
+        ksc.atomic_write_json = original_atomic
 
 
 def assert_review_and_receipt_recovery(c, tid, expected_reserve):
@@ -68,8 +82,6 @@ def test_vps_postpayment_persistence_failure_stays_fail_closed():
             "desiredQty": 1, "completedQty": 0, "review": False,
         }
         c._create_public_pricing_cart = lambda: "cart-vps"
-        c._append_budget_entry = fail_ledger
-
         def signed(method, path, query=None, body=None, timeout=45):
             if path.endswith("/assign"):
                 return {}
@@ -88,10 +100,15 @@ def test_vps_postpayment_persistence_failure_stays_fail_closed():
             raise AssertionError((method, path, query, body))
 
         c._ovh_signed_json = signed
-        c._perform_single_vps_order(
-            tid, "waw", "P1M", "default",
-            {"baseAmount": 5.0, "reservedAmount": 5.5, "currency": "EUR"},
+        run_with_budget_write_failure(
+            c,
+            lambda: c._perform_single_vps_order(
+                tid, "waw", "P1M", "default",
+                {"baseAmount": 5.0, "reservedAmount": 5.5, "currency": "EUR"},
+            ),
         )
+        # The failed atomic replace must not publish a RAM-only ledger entry.
+        assert c.budget_ledger == []
         assert_review_and_receipt_recovery(c, tid, 5.5)
 
 
@@ -115,8 +132,6 @@ def test_baremetal_postpayment_persistence_failure_stays_fail_closed():
             "desiredQty": 1, "completedQty": 0, "review": False,
         }
         c._create_public_pricing_cart = lambda: "cart-bm"
-        c._append_budget_entry = fail_ledger
-
         def signed(method, path, query=None, body=None, timeout=45):
             if path.endswith("/assign"):
                 return {}
@@ -135,10 +150,14 @@ def test_baremetal_postpayment_persistence_failure_stays_fail_closed():
             raise AssertionError((method, path, query, body))
 
         c._ovh_signed_json = signed
-        c._perform_single_baremetal_order(
-            tid, "gra", "P1M", "default",
-            {"baseAmount": 110.0, "reservedAmount": 121.0, "currency": "EUR"},
+        run_with_budget_write_failure(
+            c,
+            lambda: c._perform_single_baremetal_order(
+                tid, "gra", "P1M", "default",
+                {"baseAmount": 110.0, "reservedAmount": 121.0, "currency": "EUR"},
+            ),
         )
+        assert c.budget_ledger == []
         assert_review_and_receipt_recovery(c, tid, 121.0)
 
 
