@@ -43,6 +43,22 @@ def seed_legacy_partial_receipt(root, *, tid, persisted_completed=0):
     return partial
 
 
+def seed_stale_legacy_ledger(root, receipt_name, tid):
+    atomic_write_json(
+        root/"data"/"budget-ledger.json",
+        [{
+            "receipt":receipt_name,
+            "time":"2026-11-19T12:00:01+00:00",
+            "targetId":tid,
+            "currency":"EUR",
+            "baseAmount":10.0,
+            "reservedAmount":11.0,
+            "priceDuration":"P1M",
+            "priceMode":"default",
+        }],
+    )
+
+
 def test_legacy_partial_receipt_forces_review_and_global_disarm():
     with tempfile.TemporaryDirectory() as td:
         root=Path(td);(root/"ui").mkdir()
@@ -92,7 +108,9 @@ def test_confirmed_legacy_partial_receipt_is_quarantined_and_rebuilt():
         root=Path(td);(root/"ui").mkdir()
         tid="legacy-confirmed|ram|disk"
         partial=seed_legacy_partial_receipt(root,tid=tid)
+        seed_stale_legacy_ledger(root,partial.name,tid)
         c=Commander(root,demo=True)
+        assert any(x.get("receipt")==partial.name for x in c.budget_ledger)
         result=c.clear_review(tid,"order_confirmed")
 
         assert result["completedQty"]==1,result
@@ -104,11 +122,10 @@ def test_confirmed_legacy_partial_receipt_is_quarantined_and_rebuilt():
         receipts=c._receipt_glob(tid)
         assert len(receipts)==1,receipts
         assert c._success_receipt_validation_error(receipts[0],tid)==""
-        assert any(
-            x.get("receipt")==receipts[0].name
-            and abs(float(x.get("reservedAmount",0))-11.0)<1e-9
-            for x in c.budget_ledger
-        )
+        assert len(c.budget_ledger)==1,c.budget_ledger
+        assert c.budget_ledger[0].get("receipt")==receipts[0].name,c.budget_ledger
+        assert abs(float(c.budget_ledger[0].get("reservedAmount",0))-11.0)<1e-9
+        assert not any(x.get("receipt")==partial.name for x in c.budget_ledger)
         assert not c._review_lock_path(tid).exists()
         assert not c._active_order_path(tid).exists()
 
@@ -118,6 +135,7 @@ def test_no_order_legacy_partial_receipt_is_quarantined_without_success():
         root=Path(td);(root/"ui").mkdir()
         tid="legacy-no-order|ram|disk"
         partial=seed_legacy_partial_receipt(root,tid=tid,persisted_completed=1)
+        seed_stale_legacy_ledger(root,partial.name,tid)
         c=Commander(root,demo=True)
         assert c.targets[tid]["completedQty"]==1, c.targets[tid]
         result=c.clear_review(tid,"no_order")
@@ -128,6 +146,7 @@ def test_no_order_legacy_partial_receipt_is_quarantined_without_success():
         quarantined=list((c.data/"receipts").glob(partial.name+".review-no_order-*.invalid"))
         assert len(quarantined)==1,quarantined
         assert c.budget_ledger==[]
+        assert not any(x.get("receipt")==partial.name for x in c.budget_ledger)
         assert not c._review_lock_path(tid).exists()
         assert not c._active_order_path(tid).exists()
 
