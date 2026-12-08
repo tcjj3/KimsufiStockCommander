@@ -2,7 +2,7 @@ import sys, tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from KimsufiStockCommander import Commander, CommandResult, durable_write_text
+from KimsufiStockCommander import Commander, CommandResult, durable_write_text, atomic_write_json
 
 
 def make_commander():
@@ -43,12 +43,17 @@ def make_commander():
 def test_success_disables_target_and_persists_receipt():
     td, c, tid = make_commander()
     calls = {'n': 0}
+    captured = {}
     def ok_cli(args, timeout=90):
         calls['n'] += 1
+        captured['args'] = list(args)
         return CommandResult(0, '> order completed: https://example.invalid/order\n', args)
     c.run_cli = ok_cli
     c.maybe_order(tid, 'gra')
     assert calls['n'] == 1
+    assert '-d' in captured['args'], captured
+    assert captured['args'][captured['args'].index('-d') + 1] == 'gra', captured
+    assert '--datacenter' not in captured['args'], captured
     assert c.targets[tid]['completedQty'] == 1
     assert c.targets[tid]['autoOrder'] is False
     assert not c._active_order_path(tid).exists()
@@ -117,11 +122,102 @@ def test_autopay_requires_finite_budget_by_default():
     td.cleanup()
 
 
+def test_cli_spawn_oserror_is_deterministic_precheckout():
+    td, c, tid = make_commander()
+    c.run_cli = lambda args, timeout=90: (_ for _ in ()).throw(
+        FileNotFoundError("simulated notifier executable missing")
+    )
+    c.maybe_order(tid, 'gra')
+    t = c.targets[tid]
+    assert t['review'] is False, t
+    assert t['autoOrder'] is False, t
+    assert t['lastOrderResult'] == 'cli_spawn_failed', t
+    assert not c._active_order_path(tid).exists()
+    assert not c._review_lock_path(tid).exists()
+    td.cleanup()
+
+
+def test_unknown_cli_exception_preserves_active_and_enters_review():
+    td, c, tid = make_commander()
+    c.run_cli = lambda args, timeout=90: (_ for _ in ()).throw(
+        RuntimeError("simulated Commander-side failure after child may have started")
+    )
+    try:
+        c.maybe_order(tid, 'gra')
+        raise AssertionError("unknown checkout-side exception should propagate after REVIEW")
+    except RuntimeError as e:
+        assert "child may have started" in str(e)
+    t = c.targets[tid]
+    assert t['review'] is True, t
+    assert t['autoOrder'] is False, t
+    assert c.settings['autoOrderArmed'] is False
+    assert c._active_order_path(tid).exists()
+    assert c._review_lock_path(tid).exists()
+    td.cleanup()
+
+
+def test_restart_with_surviving_active_marker_disarms_account_level_autoorder():
+    td, c, tid = make_commander()
+    c.settings['autoOrderArmed'] = True
+    c.targets[tid]['autoOrder'] = True
+    atomic_write_json(c.settings_path, c.settings)
+    atomic_write_json(c.targets_path, c.targets)
+    durable_write_text(
+        c._active_order_path(tid),
+        'ACTIVE ORDER\nStarted=2026-12-08T00:00:00+00:00\n'
+        f'Target={tid}\nDatacenter=gra\nPrice=P1M/default\n'
+        'BudgetReserve=10.00 EUR\n'
+    )
+
+    restarted = Commander(c.root, demo=True)
+    rt = restarted.targets[tid]
+    assert restarted.settings['autoOrderArmed'] is False
+    assert rt['review'] is True
+    assert rt['autoOrder'] is False
+    assert rt['lastOrderResult'] == 'review'
+    assert restarted._review_lock_path(tid).exists()
+    assert restarted._active_order_path(tid).exists()
+    td.cleanup()
+
+
+def test_restart_reconciliation_disarms_receipt_complete_target():
+    td, c, tid = make_commander()
+    target = dict(c.targets[tid])
+    target['autoOrder'] = True
+    target['desiredQty'] = 1
+    target['completedQty'] = 0
+    c.targets[tid] = target
+    atomic_write_json(c.targets_path, c.targets)
+    receipt = c.data / 'receipts' / f"{c._target_hash(tid)}-success-001.txt"
+    durable_write_text(
+        receipt,
+        'SUCCESS\n'
+        f'Time=2026-12-08T00:00:00+00:00\nTarget={tid}\n'
+        'PriceDuration=P1M\nPriceMode=default\n'
+        'BasePrice=10.00\nCurrency=EUR\nBudgetReserve=10.00\n'
+        'Confirmation=order completed: synthetic restart receipt\n'
+    )
+
+    # A fresh process must converge immediately to terminal quota state; it
+    # must not wait for a future stock event to disable AutoOrder.
+    restarted = Commander(c.root, demo=True)
+    rt = restarted.targets[tid]
+    assert rt['completedQty'] == 1, rt
+    assert rt['autoOrder'] is False, rt
+    assert rt['lastOrderResult'] == 'quota_reached', rt
+    td.cleanup()
+
+
 def test_readd_same_target_restores_receipt_quota():
     td, c, tid = make_commander()
     # Simulate an already-confirmed purchase whose target was later removed.
     receipt = c.data / 'receipts' / f"{c._target_hash(tid)}-success-001.txt"
-    durable_write_text(receipt, 'SUCCESS\nTarget='+tid+'\n')
+    durable_write_text(
+        receipt,
+        'SUCCESS\nTime=2026-12-08T00:00:00+00:00\nTarget='+tid+'\n'
+        'Currency=EUR\nBudgetReserve=10.00\n'
+        'Confirmation=order completed: synthetic re-add receipt\n'
+    )
     c.targets.pop(tid, None)
     t = c.upsert_target({
         'planCode':'plan-v1','name':'Test','memory':'ram-x','storage':'disk-x',
@@ -137,5 +233,9 @@ if __name__ == '__main__':
     test_persistence_failure_after_confirmed_checkout_never_retries()
     test_preexisting_active_marker_is_hard_stop()
     test_autopay_requires_finite_budget_by_default()
+    test_cli_spawn_oserror_is_deterministic_precheckout()
+    test_unknown_cli_exception_preserves_active_and_enters_review()
+    test_restart_with_surviving_active_marker_disarms_account_level_autoorder()
+    test_restart_reconciliation_disarms_receipt_complete_target()
     test_readd_same_target_restores_receipt_quota()
-    print('v0.18 order safety tests: OK')
+    print('v0.25.8 historical order safety tests: OK')

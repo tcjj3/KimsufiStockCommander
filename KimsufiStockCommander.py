@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Kimsufi Stock Commander v0.25.7-dev
+Kimsufi Stock Commander v0.25.8-dev
 Windows-first local web dashboard for TheoBrigitte/kimsufi-notifier.
 
 Design goals:
@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
-APP_VERSION = "0.25.7-dev"
+APP_VERSION = "0.25.8-dev"
 CATALOG_OPTION_CACHE_SCHEMA = 2
 DEFAULT_PORT = 8765
 PYTHON_BITS = struct.calcsize("P") * 8
@@ -554,12 +554,30 @@ def now_iso() -> str:
 
 
 def durable_write_text(path: Path, text: str) -> None:
-    """Write a small safety marker/receipt and fsync it before returning."""
+    """Atomically publish a small safety marker/receipt after fsync.
+
+    Safety files are logical records, not append streams. Writing directly to the
+    final path leaves a crash window where a truncated success receipt exists and
+    is later counted as durable quota while lacking the fields needed to rebuild
+    financial accounting. Publish through a same-directory unique temporary file
+    so readers see either the previous complete record or the new complete record.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
+    tmp = path.with_name(
+        f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}"
+    )
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
 
 
 def atomic_write_json(path: Path, obj: Any) -> None:
@@ -953,7 +971,102 @@ class Commander:
         h = self._target_hash(target_id)
         return sorted((self.data / "receipts").glob(f"{h}-success-*.txt"))
 
+    def _success_receipt_validation_error(self, receipt: Path, target_id: str) -> str:
+        """Return an empty string only for a minimally complete historical receipt."""
+        try:
+            text = receipt.read_text(encoding="utf-8", errors="replace")
+        except Exception as e:
+            return f"unreadable:{type(e).__name__}:{e}"
+        lines = text.splitlines()
+        if not lines or lines[0].strip() != "SUCCESS":
+            return "missing_SUCCESS_header"
+        fields: dict[str, str] = {}
+        for line in lines[1:]:
+            if "=" in line:
+                key, value = line.split("=", 1)
+                fields[key.strip()] = value.strip()
+        if str(fields.get("Target", "")) != str(target_id):
+            return "target_mismatch"
+        raw_time = str(fields.get("Time", "") or "").strip()
+        try:
+            datetime.fromisoformat(raw_time)
+        except Exception:
+            return "time_missing_or_invalid"
+        if not str(fields.get("Currency", "")).strip():
+            return "currency_missing"
+        raw_reserve = str(fields.get("BudgetReserve", "")).strip()
+        try:
+            reserve = float(raw_reserve)
+        except (TypeError, ValueError):
+            return "budget_reserve_missing_or_invalid"
+        if not math.isfinite(reserve) or reserve < 0:
+            return "budget_reserve_invalid"
+        if not (
+            str(fields.get("Confirmation", "") or "").strip()
+            or str(fields.get("OrderId", "") or "").strip()
+        ):
+            return "success_confirmation_missing"
+        return ""
+
+    def _partition_success_receipts(self, target_id: str) -> tuple[list[Path], list[tuple[Path, str]]]:
+        valid: list[Path] = []
+        malformed: list[tuple[Path, str]] = []
+        for receipt in self._receipt_glob(target_id):
+            error = self._success_receipt_validation_error(receipt, target_id)
+            if error:
+                malformed.append((receipt, error))
+            else:
+                valid.append(receipt)
+        return valid, malformed
+
+    def _valid_success_receipts(self, target_id: str) -> list[Path]:
+        return self._partition_success_receipts(target_id)[0]
+
+    def _apply_receipt_quota_to_target(
+        self, target_id: str, target: dict[str, Any]
+    ) -> tuple[list[Path], list[tuple[Path, str]]]:
+        valid, malformed = self._partition_success_receipts(target_id)
+        target["completedQty"] = max(
+            int(target.get("completedQty", 0) or 0), len(valid)
+        )
+        if malformed:
+            details = ", ".join(
+                f"{path.name} ({error})" for path, error in malformed
+            )
+            reason = (
+                "Malformed historical success receipt requires manual REVIEW: "
+                + details
+            )
+            review_path = self._review_lock_path(target_id)
+            if not review_path.exists():
+                durable_write_text(
+                    review_path,
+                    "REVIEW REQUIRED\n"
+                    f"Recovered at={now_iso()}\n"
+                    f"Target={target_id}\n"
+                    "Malformed historical success receipt detected. Its existence "
+                    "cannot safely mean either paid-success or no-order without "
+                    "operator verification.\n"
+                    f"Receipt(s): {details}\n",
+                )
+            target["review"] = True
+            target["reviewReason"] = reason
+            target["autoOrder"] = False
+            target["lastOrderResult"] = "review"
+            if self.settings.get("autoOrderArmed"):
+                self.settings["autoOrderArmed"] = False
+                atomic_write_json(self.settings_path, self.settings)
+        return valid, malformed
+
+    def _quarantine_malformed_receipt(self, receipt: Path, resolution: str) -> Path:
+        quarantine = receipt.with_name(
+            f"{receipt.name}.review-{resolution}-{uuid.uuid4().hex}.invalid"
+        )
+        os.replace(receipt, quarantine)
+        return quarantine
+
     def _reconcile_persistent_safety_state(self) -> None:
+        financial_uncertainty = False
         for tid, target in self.targets.items():
             target.setdefault("productFamily", "eco")
             target.setdefault("category", "kimsufi")
@@ -966,8 +1079,16 @@ class Commander:
                     str(target.get("priceDuration", "")) == str(self.settings["orderDefaults"].get("priceDuration", ""))
                     and str(target.get("priceMode", "")) == str(self.settings["orderDefaults"].get("priceMode", ""))
                 )
-            receipts = self._receipt_glob(tid)
-            target["completedQty"] = max(int(target.get("completedQty", 0)), len(receipts))
+            receipts, malformed_receipts = self._apply_receipt_quota_to_target(tid, target)
+            desired = max(1, int(target.get("desiredQty", 1) or 1))
+            if int(target["completedQty"]) >= desired:
+                # Startup/recovery reconciliation must converge to the same
+                # terminal state as the final checkout gate. Do not leave a
+                # completed target visually or persistently armed until a future
+                # stock event happens to pass through _sync_persistent_order_state().
+                target["autoOrder"] = False
+                if not target.get("review"):
+                    target["lastOrderResult"] = "quota_reached"
             review_path = self._review_lock_path(tid)
             active_path = self._active_order_path(tid)
             if active_path.exists() and not review_path.exists():
@@ -979,15 +1100,30 @@ class Commander:
                     "The previous checkout result may be ambiguous.\n",
                 )
             if review_path.exists():
+                financial_uncertainty = True
                 target["review"] = True
+                target["autoOrder"] = False
+                target["lastOrderResult"] = "review"
                 try:
                     target["reviewReason"] = review_path.read_text(encoding="utf-8")[:4000]
                 except Exception:
                     target["reviewReason"] = "Persistent review lock exists."
 
+        if financial_uncertainty:
+            # REVIEW represents account-level financial uncertainty. A restart
+            # must not allow unrelated targets to resume automatic purchases
+            # while any prior checkout still requires human verification.
+            self.settings["autoOrderArmed"] = False
+
     def _reconcile_budget_ledger(self) -> None:
-        """Rebuild missing budget entries from v0.3+ success receipts."""
-        known = {str(x.get("receipt", "")) for x in self.budget_ledger if isinstance(x, dict)}
+        """Rebuild missing budget entries from durable success receipts.
+
+        Build and persist a candidate ledger before publishing it in memory.
+        If the atomic write fails, self.budget_ledger remains unchanged so a
+        later retry cannot mistake a RAM-only entry for durable accounting.
+        """
+        candidate = list(self.budget_ledger)
+        known = {str(x.get("receipt", "")) for x in candidate if isinstance(x, dict)}
         changed = False
         for receipt in sorted((self.data / "receipts").glob("*-success-*.txt")):
             if receipt.name in known:
@@ -998,25 +1134,53 @@ class Commander:
                     if "=" in line:
                         k, v = line.split("=", 1)
                         fields[k.strip()] = v.strip()
-                if "BudgetReserve" not in fields or "Currency" not in fields:
+                target_id = str(fields.get("Target", "") or "")
+                if not target_id:
+                    continue
+                if not receipt.name.startswith(f"{self._target_hash(target_id)}-success-"):
+                    self.log_error(
+                        f"budget receipt reconcile {receipt.name}: target hash mismatch"
+                    )
+                    continue
+                validation_error = self._success_receipt_validation_error(receipt, target_id)
+                if validation_error:
+                    self.log_error(
+                        f"budget receipt reconcile {receipt.name}: malformed success receipt ({validation_error})"
+                    )
                     continue
                 entry = {
                     "receipt": receipt.name,
                     "time": fields.get("Time", ""),
-                    "targetId": fields.get("Target", ""),
+                    "targetId": target_id,
                     "currency": fields.get("Currency", ""),
                     "baseAmount": float(fields.get("BasePrice", "0") or 0),
                     "reservedAmount": float(fields.get("BudgetReserve", "0") or 0),
                     "priceDuration": fields.get("PriceDuration", ""),
                     "priceMode": fields.get("PriceMode", ""),
                 }
-                self.budget_ledger.append(entry)
+                candidate.append(entry)
                 known.add(receipt.name)
                 changed = True
             except Exception as e:
                 self.log_error(f"budget receipt reconcile {receipt.name}: {e}")
         if changed:
-            atomic_write_json(self.budget_ledger_path, self.budget_ledger)
+            atomic_write_json(self.budget_ledger_path, candidate)
+            self.budget_ledger = candidate
+
+    def _remove_budget_entries_for_receipts(self, receipt_names: set[str]) -> None:
+        if not receipt_names:
+            return
+        candidate = [
+            entry for entry in self.budget_ledger
+            if not (
+                isinstance(entry, dict)
+                and str(entry.get("receipt", "")) in receipt_names
+            )
+        ]
+        if len(candidate) == len(self.budget_ledger):
+            return
+        atomic_write_json(self.budget_ledger_path, candidate)
+        self.budget_ledger = candidate
 
     def budget_summary(self) -> dict[str, Any]:
         policy = self.settings.get("budgetPolicy", {})
@@ -1052,7 +1216,7 @@ class Commander:
     ) -> None:
         if any(str(x.get("receipt", "")) == receipt_name for x in self.budget_ledger):
             return
-        self.budget_ledger.append({
+        entry = {
             "receipt": receipt_name,
             "time": now_iso(),
             "targetId": target_id,
@@ -1061,8 +1225,12 @@ class Commander:
             "reservedAmount": round(float(reserved_amount), 2),
             "priceDuration": price_duration,
             "priceMode": price_mode,
-        })
-        atomic_write_json(self.budget_ledger_path, self.budget_ledger)
+        }
+        candidate = list(self.budget_ledger)
+        candidate.append(entry)
+        # Publish in RAM only after the durable atomic replace succeeds.
+        atomic_write_json(self.budget_ledger_path, candidate)
+        self.budget_ledger = candidate
 
     def _bootstrap_stock_history(self) -> None:
         """Reconcile legacy events.csv into the v0.5 stock-history stream.
@@ -3087,7 +3255,7 @@ class Commander:
             t["desiredQty"] = max(1, min(50, int(t.get("desiredQty", 1))))
             t["orderPriority"] = max(0, min(100, int(t.get("orderPriority", 50))))
             t["budgetReserveOverride"] = max(0.0, float(t.get("budgetReserveOverride", 0) or 0))
-            t["completedQty"] = max(int(t.get("completedQty", 0) or 0), len(self._receipt_glob(tid)))
+            self._apply_receipt_quota_to_target(tid, t)
             if preflight is not None:
                 t["baremetalPreflightStatus"] = "safe"
                 t["baremetalPreflightReason"] = str(preflight.get("reason", ""))
@@ -3159,7 +3327,7 @@ class Commander:
             t["desiredQty"] = max(1, min(50, int(t.get("desiredQty", 1))))
             t["orderPriority"] = max(0, min(100, int(t.get("orderPriority", 50))))
             t["budgetReserveOverride"] = max(0.0, float(t.get("budgetReserveOverride", 0) or 0))
-            t["completedQty"] = max(int(t.get("completedQty", 0) or 0), len(self._receipt_glob(tid)))
+            self._apply_receipt_quota_to_target(tid, t)
             if preflight is not None:
                 t["vpsPreflightStatus"] = "safe"
                 t["vpsPreflightReason"] = str(preflight.get("reason", ""))
@@ -3269,7 +3437,7 @@ class Commander:
             t["budgetReserveOverride"] = max(0.0, float(t.get("budgetReserveOverride", 0) or 0))
             # Receipts remain the durable purchase-count source of truth even if a
             # target was removed and re-added in the same live process.
-            t["completedQty"] = max(int(t.get("completedQty", 0) or 0), len(self._receipt_glob(tid)))
+            self._apply_receipt_quota_to_target(tid, t)
             if int(t.get("completedQty", 0)) >= int(t.get("desiredQty", 1)):
                 t["autoOrder"] = False
                 t["lastOrderResult"] = "quota_reached"
@@ -4488,9 +4656,10 @@ class Commander:
                 )
                 aggregate_rules = normalize_vps_aggregated_datacenter_rules(aggregate_raw)
             except Exception as e:
-                # Keep the old per-plan probe as a compatibility fallback.  This
-                # also protects other OVH regions if the aggregated endpoint
-                # temporarily lags the single-plan endpoint.
+                # Bulk catalog refresh deliberately does NOT fall back to one
+                # availability request per plan. A single aggregate failure is
+                # represented as unknown availability for this refresh; selected
+                # targets can still use their narrow polling/preflight path later.
                 aggregate_error = str(e)
 
         def build(plan: dict[str, Any]) -> dict[str, Any]:
@@ -5287,18 +5456,253 @@ class Commander:
             self.log_event("BUDGET_BLOCKED", target_id, note=reason)
         return ok, info
 
-    def clear_review(self, target_id: str) -> dict[str, Any]:
+    def _write_active_order_marker(self, target_id: str, text: str, context: str) -> bool:
+        """Persist the pre-checkout hard stop, or fail closed without REVIEW.
+
+        This write happens before any cart/checkout/payment side effect. Failure is
+        therefore a deterministic local precondition failure, not a financially
+        ambiguous order result.
+        """
+        try:
+            durable_write_text(self._active_order_path(target_id), text)
+            return True
+        except Exception as e:
+            detail = f"{context}: {type(e).__name__}: {e}"[:1600]
+            if _storage_capacity_error(e):
+                self._mark_storage_fault(e, context)
+            with self.state_lock:
+                t = self.targets.get(target_id)
+                if t:
+                    t["autoOrder"] = False
+                    t["lastOrderResult"] = "active_marker_write_failed"
+                    t["lastError"] = detail
+                    try:
+                        atomic_write_json(self.targets_path, self.targets)
+                    except Exception as persist_error:
+                        if _storage_capacity_error(persist_error):
+                            self._mark_storage_fault(persist_error, f"{context} target persistence")
+                        else:
+                            self.log_error(
+                                f"{context} target persistence failed: {type(persist_error).__name__}: {persist_error}"
+                            )
+            self.log_error(detail)
+            return False
+
+    @staticmethod
+    def _read_safety_fields(path: Path) -> dict[str, str]:
+        fields: dict[str, str] = {}
+        try:
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if "=" in line:
+                    key, value = line.split("=", 1)
+                    fields[key.strip()] = value.strip()
+        except OSError:
+            pass
+        return fields
+
+    def _active_attempt_has_success_receipt(self, target_id: str, receipts: list[Path]) -> bool:
+        active = self._active_order_path(target_id)
+        if not active.exists():
+            return False
+        active_fields = self._read_safety_fields(active)
+        started_raw = str(active_fields.get("Started", "") or "")
+        try:
+            started = datetime.fromisoformat(started_raw)
+        except Exception:
+            return False
+        for receipt in receipts:
+            fields = self._read_safety_fields(receipt)
+            try:
+                when = datetime.fromisoformat(str(fields.get("Time", "") or ""))
+            except Exception:
+                continue
+            if when >= started:
+                return True
+        return False
+
+    def _manual_review_success_receipt(self, target_id: str) -> Path:
+        """Persist operator-confirmed success for an ambiguous attempt.
+
+        This path exists for the narrow but important case where checkout/payment
+        succeeded but the normal success receipt could not be persisted.  The
+        active marker contains the preflight budget reserve and checkout policy,
+        which are sufficient to close quantity/budget accounting conservatively.
+        """
+        with self.state_lock:
+            t = dict(self.targets.get(target_id) or {})
+        if not t:
+            raise KeyError(target_id)
+
+        active_fields = self._read_safety_fields(self._active_order_path(target_id))
+        reserve_raw = str(active_fields.get("BudgetReserve", "") or "").strip()
+        reserve_match = re.match(r"^([-+]?\d+(?:\.\d+)?)\s*(\S*)$", reserve_raw)
+        if reserve_match:
+            reserved_amount = max(0.0, float(reserve_match.group(1)))
+            currency = str(reserve_match.group(2) or "").upper()
+        else:
+            reserved_amount = max(0.0, float(t.get("budgetReserveAmount", 0) or 0))
+            currency = str(t.get("budgetCurrency", "") or "").upper()
+
+        if not currency:
+            currency = str(
+                t.get("resolvedCheckoutEstimateCurrency")
+                or t.get("resolvedPriceCurrency")
+                or self.settings.get("budgetPolicy", {}).get("currency")
+                or "EUR"
+            ).upper()
+
+        price_raw = str(active_fields.get("Price", "") or "")
+        price_duration, _, price_mode = price_raw.partition("/")
+        if not price_duration:
+            price_duration = str(t.get("effectivePriceDuration") or t.get("priceDuration") or self.settings.get("orderDefaults", {}).get("priceDuration") or "")
+        if not price_mode:
+            price_mode = str(t.get("effectivePriceMode") or t.get("priceMode") or self.settings.get("orderDefaults", {}).get("priceMode") or "")
+
+        base_amount = max(0.0, float(
+            t.get("resolvedCheckoutEstimateAmount")
+            or t.get("resolvedPriceAmount")
+            or t.get("price")
+            or 0
+        ))
+        datacenter = str(active_fields.get("Datacenter", "") or t.get("eligibleDatacenter", "") or "")
+        family = str(t.get("productFamily") or "eco")
+        receipts = self._receipt_glob(target_id)
+        next_n = max(int(t.get("completedQty", 0) or 0), len(receipts)) + 1
+        receipt = self.data / "receipts" / (
+            f"{self._target_hash(target_id)}-success-{next_n:03d}.txt"
+        )
+        stamp = now_iso()
+        durable_write_text(
+            receipt,
+            "SUCCESS\n"
+            f"Time={stamp}\n"
+            f"Product={family}\n"
+            f"Target={target_id}\n"
+            f"Datacenter={datacenter}\n"
+            f"PriceDuration={price_duration}\n"
+            f"PriceMode={price_mode}\n"
+            f"BasePrice={base_amount:.2f}\n"
+            f"Currency={currency}\n"
+            f"BudgetReserve={reserved_amount:.2f}\n"
+            "Confirmation=operator-confirmed after REVIEW\n"
+            "ManualReviewResolution=order_confirmed\n",
+        )
+        # Transactional ledger append: if this fails, the active/REVIEW markers
+        # still exist and clear_review propagates the error.
+        self._append_budget_entry(
+            receipt.name, target_id, base_amount, reserved_amount, currency,
+            price_duration, price_mode,
+        )
+        return receipt
+
+    def clear_review(self, target_id: str, resolution: str = "") -> dict[str, Any]:
+        """Resolve an ambiguous order explicitly and only then remove hard stops.
+
+        resolution=no_order:
+            operator verified that the ambiguous attempt did not create a paid order.
+        resolution=order_confirmed:
+            operator verified that it did. If no durable receipt covers the active
+            attempt, synthesize one from the active marker before clearing REVIEW.
+        """
+        resolution = str(resolution or "").strip().lower()
+        if resolution not in {"no_order", "order_confirmed"}:
+            raise ValueError(
+                "REVIEW resolution is required: use 'no_order' after verifying no "
+                "order was created, or 'order_confirmed' after verifying the order exists."
+            )
+
+        with self.state_lock:
+            t0 = dict(self.targets.get(target_id) or {})
+        if not t0:
+            raise KeyError(target_id)
+
+        completed_before = int(t0.get("completedQty", 0) or 0)
+
+        valid_before, malformed_before = self._partition_success_receipts(target_id)
+        if malformed_before:
+            if len(malformed_before) != 1:
+                raise RuntimeError(
+                    "Cannot resolve REVIEW automatically: multiple malformed success "
+                    "receipts require manual forensic reconciliation."
+                )
+            malformed_path, _ = malformed_before[0]
+            if resolution == "order_confirmed" and not self._active_order_path(target_id).exists():
+                raise RuntimeError(
+                    "Cannot reconstruct a malformed confirmed-order receipt without "
+                    "the surviving active-order marker."
+                )
+            # An older Commander may already have accepted a confirmation-truncated
+            # receipt into budget-ledger.json. Remove that stale accounting record
+            # transactionally before quarantining the evidence. REVIEW/active stay
+            # in place if this persistence step fails.
+            self._remove_budget_entries_for_receipts({malformed_path.name})
+            self._quarantine_malformed_receipt(malformed_path, resolution)
+
+        # First recover every already-durable receipt into the budget ledger.
+        # Transactional reconciliation leaves RAM unchanged if disk persistence fails.
+        self._reconcile_budget_ledger()
+        receipts = self._valid_success_receipts(target_id)
+
+        if resolution == "order_confirmed":
+            has_unaccounted_receipt = len(receipts) > completed_before
+            has_current_receipt = self._active_attempt_has_success_receipt(target_id, receipts)
+            if malformed_before or (not has_unaccounted_receipt and not has_current_receipt):
+                self._manual_review_success_receipt(target_id)
+                receipts = self._valid_success_receipts(target_id)
+
+        # No REVIEW may be cleared while durable success evidence is absent from
+        # the durable financial ledger.
+        self._reconcile_budget_ledger()
+        ledger_receipts = {
+            str(x.get("receipt", "")) for x in self.budget_ledger
+            if isinstance(x, dict)
+        }
+        missing_ledger = [receipt.name for receipt in receipts if receipt.name not in ledger_receipts]
+        if missing_ledger:
+            raise RuntimeError(
+                "Cannot clear REVIEW: durable success receipt(s) are not represented "
+                "in the budget ledger: " + ", ".join(missing_ledger)
+            )
+
+        receipt_count = len(receipts)
         with self.state_lock:
             t = self.targets.get(target_id)
             if not t:
                 raise KeyError(target_id)
-            self._review_lock_path(target_id).unlink(missing_ok=True)
-            self._active_order_path(target_id).unlink(missing_ok=True)
+            if malformed_before:
+                # Explicit human resolution closes the migration ambiguity. Older
+                # versions may already have counted a truncated success filename
+                # into completedQty, so reconcile this target back to the set of
+                # receipts that remain valid after quarantine/reconstruction.
+                completed = receipt_count
+            else:
+                completed = max(int(t.get("completedQty", 0) or 0), receipt_count)
+            desired = max(1, int(t.get("desiredQty", 1) or 1))
+            t["completedQty"] = completed
             t["review"] = False
             t["reviewReason"] = ""
+            t["reviewResolution"] = resolution
+            t["reviewResolvedAt"] = now_iso()
+            if completed >= desired:
+                t["autoOrder"] = False
+                t["lastOrderResult"] = "quota_reached"
+            elif resolution == "order_confirmed":
+                # A confirmed order was accounted, but the target still wants more.
+                # Keep auto-order off; the operator must explicitly re-arm after
+                # reviewing the new quantity/budget state.
+                t["autoOrder"] = False
+                t["lastOrderResult"] = "review_resolved_order_confirmed"
+            else:
+                t["lastOrderResult"] = "review_resolved_no_order"
+            # Persist reconciled quota/resolution before removing safety markers.
             atomic_write_json(self.targets_path, self.targets)
-            self.invalidate_snapshot()
-        return dict(t)
+
+        # Marker removal comes last. A crash between these unlinks remains
+        # fail-closed because whichever marker survives blocks/recreates REVIEW.
+        self._review_lock_path(target_id).unlink(missing_ok=True)
+        self._active_order_path(target_id).unlink(missing_ok=True)
+        self.invalidate_snapshot()
+        return dict(self.targets[target_id])
 
     # ---------- polling / strategy ----------
 
@@ -5931,7 +6335,26 @@ class Commander:
                         t["lastOrderResult"] = "review"
             return False, dict(self.targets.get(target_id) or {})
 
-        receipts = self._receipt_glob(target_id)
+        receipts, malformed_receipts = self._partition_success_receipts(target_id)
+        if malformed_receipts:
+            reason = (
+                "Malformed historical success receipt requires manual REVIEW: "
+                + ", ".join(f"{p.name} ({err})" for p, err in malformed_receipts)
+            )
+            try:
+                self._enter_review(target_id, reason)
+            except Exception:
+                self.log_error(f"failed to persist malformed-receipt REVIEW {target_id}: {traceback.format_exc()}")
+                with self.state_lock:
+                    t = self.targets.get(target_id)
+                    if t:
+                        t["review"] = True
+                        t["reviewReason"] = reason
+                        t["lastOrderResult"] = "review"
+                        t["autoOrder"] = False
+                        self.settings["autoOrderArmed"] = False
+            return False, dict(self.targets.get(target_id) or {})
+
         with self.state_lock:
             t = self.targets.get(target_id)
             if not t:
@@ -6165,12 +6588,14 @@ class Commander:
         if not region:
             raise RuntimeError("Bare Metal region configuration could not be resolved")
         active = self._active_order_path(target_id)
-        durable_write_text(
-            active,
+        if not self._write_active_order_marker(
+            target_id,
             f"ACTIVE BARE METAL ORDER\nStarted={now_iso()}\nTarget={target_id}\nDatacenter={datacenter}\n"
             f"Price={price_duration}/{price_mode}\nBudgetReserve={budget_info.get('reservedAmount',0)} "
             f"{budget_info.get('currency','')}\n",
-        )
+            "Bare Metal active-order marker",
+        ):
+            return
         stamp = now_iso()
         cart_id = ""
         stage = "cart_create"
@@ -6257,7 +6682,7 @@ class Commander:
             )
             with self.state_lock:
                 tt = self.targets[target_id]
-                completed = max(int(tt.get("completedQty",0) or 0)+1, len(self._receipt_glob(target_id)))
+                completed = max(int(tt.get("completedQty",0) or 0)+1, len(self._valid_success_receipts(target_id)))
                 tt["completedQty"] = completed
                 tt["lastOrderResult"] = "success"
                 tt["lastOrderAt"] = stamp
@@ -6306,12 +6731,14 @@ class Commander:
         with self.state_lock:
             t = dict(self.targets[target_id])
         active = self._active_order_path(target_id)
-        durable_write_text(
-            active,
+        if not self._write_active_order_marker(
+            target_id,
             f"ACTIVE VPS ORDER\nStarted={now_iso()}\nTarget={target_id}\nDatacenter={datacenter}\n"
             f"Price={price_duration}/{price_mode}\nBudgetReserve={budget_info.get('reservedAmount', 0)} "
             f"{budget_info.get('currency', '')}\n",
-        )
+            "VPS active-order marker",
+        ):
+            return
         stamp = now_iso()
         cart_id = ""
         stage = "cart_create"
@@ -6399,7 +6826,7 @@ class Commander:
             )
             with self.state_lock:
                 tt = self.targets[target_id]
-                completed = max(int(tt.get("completedQty", 0) or 0) + 1, len(self._receipt_glob(target_id)))
+                completed = max(int(tt.get("completedQty", 0) or 0) + 1, len(self._valid_success_receipts(target_id)))
                 tt["completedQty"] = completed
                 tt["lastOrderResult"] = "success"
                 tt["lastOrderAt"] = stamp
@@ -6448,12 +6875,14 @@ class Commander:
         with self.state_lock:
             t = dict(self.targets[target_id])
         active = self._active_order_path(target_id)
-        durable_write_text(
-            active,
+        if not self._write_active_order_marker(
+            target_id,
             f"ACTIVE ORDER\nStarted={now_iso()}\nTarget={target_id}\nDatacenter={datacenter}\n"
             f"Price={price_duration}/{price_mode}\nBudgetReserve={budget_info.get('reservedAmount', 0)} "
             f"{budget_info.get('currency', '')}\n",
-        )
+            "Eco active-order marker",
+        ):
+            return
 
         args = [
             "order",
@@ -6476,32 +6905,78 @@ class Commander:
             args.append("--auto-pay")
 
         stamp = now_iso()
-        with self.orders_path.open("a", encoding="utf-8") as f:
-            f.write("\n" + "=" * 70 + "\n")
-            f.write(
-                f"{stamp}\nTarget: {target_id}\nCommand: {format_command(args)}\n"
-                f"BudgetReserve: {budget_info.get('reservedAmount', 0):.2f} {budget_info.get('currency', '')}\n"
+        try:
+            with self.orders_path.open("a", encoding="utf-8") as f:
+                f.write("\n" + "=" * 70 + "\n")
+                f.write(
+                    f"{stamp}\nTarget: {target_id}\nCommand: {format_command(args)}\n"
+                    f"BudgetReserve: {budget_info.get('reservedAmount', 0):.2f} {budget_info.get('currency', '')}\n"
+                )
+                f.flush()
+        except Exception as e:
+            # No notifier/cart call has happened yet. This is a deterministic
+            # local precheckout failure, not a financially ambiguous result.
+            if _storage_capacity_error(e):
+                self._mark_storage_fault(e, "Eco precheckout order-log write")
+            with self.state_lock:
+                tt = self.targets.get(target_id)
+                if tt:
+                    tt["autoOrder"] = False
+                    tt["lastOrderResult"] = "precheckout_log_write_failed"
+                    tt["lastError"] = f"{type(e).__name__}: {e}"[:1600]
+                    try:
+                        atomic_write_json(self.targets_path, self.targets)
+                    except Exception as persist_error:
+                        if _storage_capacity_error(persist_error):
+                            self._mark_storage_fault(persist_error, "Eco precheckout failure persistence")
+                        else:
+                            self.log_error(
+                                f"Eco precheckout failure persistence {target_id}: "
+                                f"{type(persist_error).__name__}: {persist_error}"
+                            )
+            try:
+                active.unlink(missing_ok=True)
+            except Exception:
+                pass
+            self.log_error(
+                f"Eco precheckout order-log write {target_id}: {type(e).__name__}: {e}"
             )
+            return
 
         try:
             r = self.run_cli(args, timeout=180)
-        except Exception:
-            # Exceptions raised before run_cli returns mean Commander never
-            # received evidence that upstream crossed the account/cart boundary.
-            # Treat them as deterministic pre-checkout failures instead of
-            # manufacturing a financial REVIEW.
-            reason = f"Order process failed before a classified CLI result:\n{traceback.format_exc()}"
-            active.unlink(missing_ok=True)
+        except OSError as e:
+            # Process creation failures (missing executable, permission/Win32
+            # spawn errors) happen before notifier code can execute.
+            reason = f"Order process could not start: {type(e).__name__}: {e}"
+            try:
+                active.unlink(missing_ok=True)
+            except Exception:
+                pass
             with self.state_lock:
                 tt = self.targets.get(target_id)
                 if tt:
                     tt["lastOrderAt"] = stamp
-                    tt["lastOrderResult"] = "precheckout_process_error"
+                    tt["lastOrderResult"] = "cli_spawn_failed"
                     tt["lastError"] = reason[-4000:]
                     tt["autoOrder"] = False
-                    atomic_write_json(self.targets_path, self.targets)
-            self.log_error(f"order process error {target_id}: {reason[-1500:]}")
+                    try:
+                        atomic_write_json(self.targets_path, self.targets)
+                    except Exception as persist_error:
+                        if _storage_capacity_error(persist_error):
+                            self._mark_storage_fault(persist_error, "CLI spawn failure persistence")
+                        else:
+                            self.log_error(
+                                f"CLI spawn failure persistence {target_id}: "
+                                f"{type(persist_error).__name__}: {persist_error}"
+                            )
+            self.log_error(f"order process spawn failure {target_id}: {reason[-1500:]}")
             return
+        except Exception:
+            # Unknown Commander-side failures do NOT prove that the child never
+            # crossed the cart/account boundary. Preserve the active marker and
+            # let the outer checkout guard force REVIEW.
+            raise
 
         text = r.output or ""
         with self.orders_path.open("a", encoding="utf-8") as f:
@@ -6536,7 +7011,7 @@ class Commander:
             )
             with self.state_lock:
                 tt = self.targets[target_id]
-                completed = max(int(tt.get("completedQty", 0) or 0) + 1, len(self._receipt_glob(target_id)))
+                completed = max(int(tt.get("completedQty", 0) or 0) + 1, len(self._valid_success_receipts(target_id)))
                 tt["completedQty"] = completed
                 tt["lastOrderResult"] = "success"
                 tt["lastOrderAt"] = stamp
@@ -8920,7 +9395,10 @@ class Handler(BaseHTTPRequestHandler):
             elif p.path == "/api/diagnostics/public-cloud-compat":
                 self._send_json(self.commander.public_cloud_compatibility_audit())
             elif p.path == "/api/target/clear-review":
-                self._send_json({"target": self.commander.clear_review(str(payload.get("id", "")))})
+                self._send_json({"target": self.commander.clear_review(
+                    str(payload.get("id", "")),
+                    str(payload.get("resolution", "")),
+                )})
             else:
                 self._send_json({"error": "not found"}, 404)
         except (ValueError, KeyError) as e:

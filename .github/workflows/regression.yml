@@ -35,3 +35,6 @@ jobs:
             Write-Error ("Failed tests: " + ($failed -join ", "))
             exit 1
           }
+      - name: Run discovered test functions
+        shell: pwsh
+        run: python tests/run_discovered_test_functions.py

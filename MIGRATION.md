@@ -1,5 +1,37 @@
 ﻿# 从旧 PowerShell watcher 到 Stock Commander
 
+## v0.25.7-dev -> v0.25.8-dev
+
+本轮重点不是功能扩张，而是把早期 watcher 到当前 Commander 的历史事故重新映射为可执行不变量，并修复恢复链中仍存在的缝隙。
+
+### REVIEW 恢复协议变更
+
+v0.25.8 不再接受含糊的“清除 REVIEW”。使用者在 OVH 侧核查后必须明确选择：
+
+- **确认未成交（`no_order`）**：不创建新的成功 receipt；已有的完整成功凭据仍会按事实补齐数量与预算；
+- **确认已成交（`order_confirmed`）**：若当前模糊尝试缺少完整 success receipt，会先从仍存的 active marker 重建人工确认 receipt、预算 ledger 与 `completedQty`，全部持久化成功后才解除 REVIEW/active。
+
+旧客户端只发送 `id` 而没有 `resolution` 时，服务端会拒绝解除 REVIEW。
+
+### 旧 success receipt 迁移
+
+v0.25.8 会验证历史 `*-success-*.txt` 的最小完整性：`SUCCESS`、正确 Target、可解析 Time、Currency、非负 BudgetReserve，以及 `Confirmation` 或 `OrderId` 至少一项。
+
+- 文件名像成功但内容不完整时，不再直接计入 `completedQty` 或预算；
+- 目标进入持久 REVIEW，目标 AutoOrder 与全局 AutoOrder 都会关闭；
+- 人工处理后，原异常 receipt 改名为 `.invalid` 留证，而不是删除；
+- 若旧版曾把异常 receipt 错计入 `completedQty` / `budget-ledger.json`，人工 resolution 会按剩余有效证据纠正。
+
+### 其它安全收口
+
+- safety marker / receipt 改为原子发布，不再直接覆盖最终文件；
+- budget ledger 采用 copy-on-write，磁盘写失败不会留下 RAM-only“幽灵已记账”；
+- 重启发现 active/REVIEW 时立即关闭全局 AutoOrder；
+- active marker、本地 pre-run audit log、可证明的 CLI spawn 失败属于 **precheckout**，不制造金融 REVIEW；
+- 无法证明子进程未开始交易的未知异常仍保留 active 并进入 REVIEW；
+- notifier 指定机房的当前稳定参数是 `-d <dc>`，不是旧文档中的 `--datacenter <dc>`。
+
+
 ## v0.25.6-dev -> v0.25.7-dev
 
 本轮是回归收口，不改变“单一可选 API Token 边界”的设计，但修正了一个关键安全回归：
@@ -44,7 +76,7 @@ powershell -File .\generate-api-token.ps1 -ClearUserEnvironment
 - 单一 `$orderReviewLock` -> 每个目标独立 REVIEW lock
 - `$orderActiveGuard` -> 全局 checkout guard + 每目标 `.active.order`
 - `quantity=1` -> 保留；GUI 的目标数量是最终数量，逐台下单
-- `datacenters=any` -> GUI 机房策略先决策出具体 DC，再以 `--datacenter <dc>` 下单
+- `datacenters=any` -> GUI 机房策略先决策出具体 DC，再以 `-d <dc>` 下单
 - 固定 P0/P1 -> 任意精确 RAM/storage 变体可单独监控/自动下单
 
 ## 为什么不自动导入旧 P0
@@ -216,7 +248,7 @@ availability 配置与当前 cart option 集合计算 `orderable / availability_
 
 否则 v0.18 会以 `finite_budget_required` 阻止自动支付。
 
-任何 checkout 进入 REVIEW 时，v0.18 会自动关闭“自动下单总开关”。检查 OVH 订单记录并确认没有已创建/已付款订单后，才应清除 REVIEW 并重新武装。
+任何 checkout 进入 REVIEW 时，v0.18 起会自动关闭“自动下单总开关”。在当前 v0.25.8 中，核查 OVH 后必须明确选择“确认未成交”或“确认已成交”；后者会先补齐成功 receipt / 预算 / completedQty，再允许解除安全锁。
 
 启动 v0.18 前请完全退出所有 v0.17 及更早版本；新的用户级全局 instance lock 只能约束 v0.18+ 实例。
 
