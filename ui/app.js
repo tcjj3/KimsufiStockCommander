@@ -755,12 +755,18 @@ function productPeriodEstimateHtml(row,target){
   const targetEstimate=(target?.resolvedCheckoutEstimateAmount!==null
     && target?.resolvedCheckoutEstimateAmount!==undefined)
     ? {complete:!!target.resolvedCheckoutEstimateComplete,
-       estimateOnly:!target.resolvedCheckoutEstimateComplete&&target.resolvedCheckoutEstimateReason==='checkout_profile_unavailable_projected',
+       estimateOnly:!!target.resolvedCheckoutEstimateOnly||(!target.resolvedCheckoutEstimateComplete&&target.resolvedCheckoutEstimateReason==='checkout_profile_unavailable_projected'),
        reason:target.resolvedCheckoutEstimateReason||'',
        amount:target.resolvedCheckoutEstimateAmount,
        currency:target.resolvedCheckoutEstimateCurrency||target.resolvedPriceCurrency||row.currency||'',
        duration:target.effectivePriceDuration||cfg.duration,mode:target.effectivePriceMode||cfg.mode,
-       baseAmount:target.resolvedPriceAmount,optionAmount:target.resolvedOptionPriceAmount}
+       baseAmount:target.resolvedPriceAmount,optionAmount:target.resolvedOptionPriceAmount,
+       projectionMonths:target.resolvedCheckoutProjectionMonths,
+       projectionSource:target.resolvedCheckoutProjectionSource||'',
+       projectionSourceDuration:target.resolvedCheckoutProjectionSourceDuration||'',
+       projectionSourceMode:target.resolvedCheckoutProjectionSourceMode||'',
+       optionEstimateComplete:target.resolvedCheckoutOptionEstimateComplete,
+       incompleteOptionFamilies:target.resolvedCheckoutIncompleteOptionFamilies||[]}
     : null;
   const estimate=(targetEstimate&&targetEstimate.duration===cfg.duration&&targetEstimate.mode===cfg.mode)
     ? targetEstimate
