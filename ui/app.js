@@ -752,10 +752,12 @@ function productPeriodEstimateHtml(row,target){
   if((row.productFamily||'')==='publicCloud')return '—';
   const cfg=effectivePayment(row,target||{});
   const auto=(state.data?.productPricingEstimates||{})[row.id]||null;
-  const targetEstimate=(target?.resolvedCheckoutEstimateComplete
-    && target.resolvedCheckoutEstimateAmount!==null
-    && target.resolvedCheckoutEstimateAmount!==undefined)
-    ? {complete:true,amount:target.resolvedCheckoutEstimateAmount,
+  const targetEstimate=(target?.resolvedCheckoutEstimateAmount!==null
+    && target?.resolvedCheckoutEstimateAmount!==undefined)
+    ? {complete:!!target.resolvedCheckoutEstimateComplete,
+       estimateOnly:!target.resolvedCheckoutEstimateComplete&&target.resolvedCheckoutEstimateReason==='checkout_profile_unavailable_projected',
+       reason:target.resolvedCheckoutEstimateReason||'',
+       amount:target.resolvedCheckoutEstimateAmount,
        currency:target.resolvedCheckoutEstimateCurrency||target.resolvedPriceCurrency||row.currency||'',
        duration:target.effectivePriceDuration||cfg.duration,mode:target.effectivePriceMode||cfg.mode,
        baseAmount:target.resolvedPriceAmount,optionAmount:target.resolvedOptionPriceAmount}
@@ -771,6 +773,20 @@ function productPeriodEstimateHtml(row,target){
     const breakdown=(estimate.baseAmount!==undefined&&estimate.baseAmount!==null)
       ?`<div class="muted">Plan ${Number(estimate.baseAmount||0).toFixed(2)} + 配置 ${Number(estimate.optionAmount||0).toFixed(2)}</div>`:'';
     return `<strong>${esc(cur)} ${amount.toFixed(2)}</strong><div class="muted">${esc(cfg.duration||'—')} / ${esc(cfg.mode||'—')}</div>${monthly}${breakdown}`;
+  }
+  if(estimate?.estimateOnly&&estimate.amount!==null&&estimate.amount!==undefined){
+    const cur=estimate.currency||row.currency||'';
+    const amount=Number(estimate.amount||0);
+    const months=Number(estimate.projectionMonths||durationMonths(cfg.duration)||0);
+    const monthly=Number(estimate.monthlyEquivalent||((months>0)?amount/months:0));
+    const partial=estimate.optionEstimateComplete===false
+      ?`<div class="price-unsupported">附加项价格不完整：${esc((estimate.incompleteOptionFamilies||[]).join(', ')||'unknown')}</div>`
+      :'';
+    return `<strong>≈ ${esc(cur)} ${amount.toFixed(2)}</strong>
+      <div class="muted">${esc(cfg.duration||'—')} 参考估算 · ${esc(estimate.projectionSourceDuration||'P1M')}/${esc(estimate.projectionSourceMode||'default')} × ${months||'?'}</div>
+      ${monthly>0?`<div class="muted">月等值 ≈ ${esc(cur)} ${monthly.toFixed(2)}</div>`:''}
+      <div class="muted">该付款组合未获 checkout 价确认；仅用于比较，不代表可按 ${esc(cfg.duration||'—')}/${esc(cfg.mode||'—')} 下单。</div>
+      ${partial}`;
   }
   if(auto&&!auto.complete){
     return `<span class="price-unsupported">估算不可用</span><div class="muted">${esc(auto.reason||'pricing incomplete')}</div>`;
