@@ -5288,17 +5288,42 @@ class Commander:
         return ok, info
 
     def clear_review(self, target_id: str) -> dict[str, Any]:
+        # REVIEW can be entered after checkout/payment was confirmed but a later
+        # persistence step failed.  A durable success receipt may therefore exist
+        # even when completedQty / budget-ledger persistence did not finish.
+        #
+        # Reconcile receipt-derived financial state *before* removing either hard
+        # stop.  If ledger repair fails, propagate the error and leave REVIEW +
+        # active markers untouched (fail closed).
+        with self.state_lock:
+            if target_id not in self.targets:
+                raise KeyError(target_id)
+
+        self._reconcile_budget_ledger()
+        receipt_count = len(self._receipt_glob(target_id))
+
         with self.state_lock:
             t = self.targets.get(target_id)
             if not t:
                 raise KeyError(target_id)
-            self._review_lock_path(target_id).unlink(missing_ok=True)
-            self._active_order_path(target_id).unlink(missing_ok=True)
+            completed = max(int(t.get("completedQty", 0) or 0), receipt_count)
+            desired = max(1, int(t.get("desiredQty", 1) or 1))
+            t["completedQty"] = completed
             t["review"] = False
             t["reviewReason"] = ""
+            if completed >= desired:
+                t["autoOrder"] = False
+                t["lastOrderResult"] = "quota_reached"
+            # Persist the reconciled target before deleting safety markers.  If
+            # this write fails, both markers still exist and block all retries.
             atomic_write_json(self.targets_path, self.targets)
-            self.invalidate_snapshot()
-        return dict(t)
+
+        # Marker removal comes last.  A crash between these unlinks is still
+        # fail-closed: whichever marker survives will block/recreate REVIEW.
+        self._review_lock_path(target_id).unlink(missing_ok=True)
+        self._active_order_path(target_id).unlink(missing_ok=True)
+        self.invalidate_snapshot()
+        return dict(self.targets[target_id])
 
     # ---------- polling / strategy ----------
 
