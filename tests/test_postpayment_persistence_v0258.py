@@ -42,13 +42,14 @@ def assert_review_and_receipt_recovery(c, tid, expected_reserve):
     assert allowed is False
     assert synced["review"] is True
 
-    # Clearing REVIEW is also a financial reconciliation boundary.  Receipt data
-    # must be restored into both target quota and budget ledger before either
-    # persistent safety marker is removed.
-    cleared = c.clear_review(tid)
+    # The operator confirms the order exists. Because a durable receipt already
+    # covers the active attempt, resolution must reconcile it, not count it twice.
+    cleared = c.clear_review(tid, "order_confirmed")
     assert cleared["review"] is False
-    assert cleared["completedQty"] >= 1
+    assert cleared["reviewResolution"] == "order_confirmed"
+    assert cleared["completedQty"] == 1
     assert cleared["autoOrder"] is False
+    assert len(c._receipt_glob(tid)) == 1, "existing success receipt must not be duplicated"
     assert not c._review_lock_path(tid).exists()
     assert not c._active_order_path(tid).exists()
 
@@ -56,13 +57,13 @@ def assert_review_and_receipt_recovery(c, tid, expected_reserve):
     assert len(entries) == 1, entries
     assert abs(float(entries[0]["reservedAmount"]) - expected_reserve) < 1e-9
 
-    # Even if somebody re-checks AutoOrder after clearing REVIEW, the durable
-    # receipt-derived quota closes the checkout gate before another purchase.
+    # Even if somebody re-checks AutoOrder after resolving REVIEW, receipt-derived
+    # quota closes the checkout gate before another purchase.
     c.settings["autoOrderArmed"] = True
     c.targets[tid]["autoOrder"] = True
     allowed, synced = c._sync_persistent_order_state(tid)
     assert allowed is False
-    assert synced["completedQty"] >= 1
+    assert synced["completedQty"] == 1
     assert synced["autoOrder"] is False
 
 
@@ -82,6 +83,7 @@ def test_vps_postpayment_persistence_failure_stays_fail_closed():
             "desiredQty": 1, "completedQty": 0, "review": False,
         }
         c._create_public_pricing_cart = lambda: "cart-vps"
+
         def signed(method, path, query=None, body=None, timeout=45):
             if path.endswith("/assign"):
                 return {}
@@ -107,7 +109,7 @@ def test_vps_postpayment_persistence_failure_stays_fail_closed():
                 {"baseAmount": 5.0, "reservedAmount": 5.5, "currency": "EUR"},
             ),
         )
-        # The failed atomic replace must not publish a RAM-only ledger entry.
+        # Failed atomic replace must not publish a RAM-only ledger entry.
         assert c.budget_ledger == []
         assert_review_and_receipt_recovery(c, tid, 5.5)
 
@@ -132,6 +134,7 @@ def test_baremetal_postpayment_persistence_failure_stays_fail_closed():
             "desiredQty": 1, "completedQty": 0, "review": False,
         }
         c._create_public_pricing_cart = lambda: "cart-bm"
+
         def signed(method, path, query=None, body=None, timeout=45):
             if path.endswith("/assign"):
                 return {}
@@ -161,25 +164,105 @@ def test_baremetal_postpayment_persistence_failure_stays_fail_closed():
         assert_review_and_receipt_recovery(c, tid, 121.0)
 
 
+def make_ambiguous_review(c, tid, *, desired=1, reserve=12.34):
+    c.targets[tid] = {
+        "id": tid, "productFamily": "eco", "planCode": "manual-review",
+        "name": "Manual REVIEW", "watch": True, "autoOrder": False,
+        "desiredQty": desired, "completedQty": 0, "review": True,
+        "reviewReason": "checkout outcome ambiguous",
+        "resolvedPriceAmount": 10.0, "resolvedPriceCurrency": "EUR",
+    }
+    durable_write_text(
+        c._active_order_path(tid),
+        "ACTIVE ORDER\n"
+        f"Started={ksc.now_iso()}\n"
+        f"Target={tid}\n"
+        "Datacenter=gra\n"
+        "Price=P1M/default\n"
+        f"BudgetReserve={reserve:.2f} EUR\n",
+    )
+    durable_write_text(c._review_lock_path(tid), "REVIEW REQUIRED\n")
+
+
+def test_order_confirmed_resolution_creates_missing_manual_receipt():
+    with tempfile.TemporaryDirectory() as td:
+        app = Path(td)
+        (app / "ui").mkdir()
+        c = Commander(app, demo=True)
+        tid = "manual-confirmed-no-receipt"
+        make_ambiguous_review(c, tid, desired=1, reserve=12.34)
+
+        assert c._receipt_glob(tid) == []
+        result = c.clear_review(tid, "order_confirmed")
+
+        receipts = c._receipt_glob(tid)
+        assert len(receipts) == 1
+        text = receipts[0].read_text(encoding="utf-8")
+        assert "ManualReviewResolution=order_confirmed" in text
+        assert "Confirmation=operator-confirmed after REVIEW" in text
+        assert result["completedQty"] == 1
+        assert result["autoOrder"] is False
+        assert result["lastOrderResult"] == "quota_reached"
+        assert any(
+            x.get("receipt") == receipts[0].name
+            and abs(float(x.get("reservedAmount", 0)) - 12.34) < 1e-9
+            for x in c.budget_ledger
+        )
+        assert not c._active_order_path(tid).exists()
+        assert not c._review_lock_path(tid).exists()
+
+
+def test_no_order_resolution_does_not_invent_success():
+    with tempfile.TemporaryDirectory() as td:
+        app = Path(td)
+        (app / "ui").mkdir()
+        c = Commander(app, demo=True)
+        tid = "manual-no-order"
+        make_ambiguous_review(c, tid, desired=2, reserve=15.0)
+
+        result = c.clear_review(tid, "no_order")
+        assert result["completedQty"] == 0
+        assert result["review"] is False
+        assert result["reviewResolution"] == "no_order"
+        assert result["lastOrderResult"] == "review_resolved_no_order"
+        assert c._receipt_glob(tid) == []
+        assert c.budget_ledger == []
+        assert not c._active_order_path(tid).exists()
+        assert not c._review_lock_path(tid).exists()
+
+
+def test_clear_review_requires_explicit_financial_resolution():
+    with tempfile.TemporaryDirectory() as td:
+        app = Path(td)
+        (app / "ui").mkdir()
+        c = Commander(app, demo=True)
+        tid = "manual-resolution-required"
+        make_ambiguous_review(c, tid)
+
+        try:
+            c.clear_review(tid)
+            raise AssertionError("missing REVIEW resolution must be rejected")
+        except ValueError as e:
+            assert "resolution is required" in str(e)
+
+        assert c._active_order_path(tid).exists()
+        assert c._review_lock_path(tid).exists()
+        assert c.targets[tid]["review"] is True
+
+
 def test_clear_review_keeps_hard_stops_if_financial_reconciliation_fails():
     with tempfile.TemporaryDirectory() as td:
         app = Path(td)
         (app / "ui").mkdir()
         c = Commander(app, demo=True)
         tid = "review-reconcile-failure"
-        c.targets[tid] = {
-            "id": tid, "planCode": "demo", "watch": True, "autoOrder": False,
-            "desiredQty": 2, "completedQty": 0, "review": True,
-            "reviewReason": "simulated post-payment ambiguity",
-        }
-        durable_write_text(c._review_lock_path(tid), "REVIEW REQUIRED\n")
-        durable_write_text(c._active_order_path(tid), "ACTIVE ORDER\n")
+        make_ambiguous_review(c, tid, desired=2)
         c._reconcile_budget_ledger = lambda: (_ for _ in ()).throw(
             OSError("simulated budget-ledger repair failure")
         )
 
         try:
-            c.clear_review(tid)
+            c.clear_review(tid, "no_order")
             raise AssertionError("clear_review must fail closed when budget reconciliation fails")
         except OSError as e:
             assert "budget-ledger repair failure" in str(e)
@@ -194,5 +277,11 @@ if __name__ == "__main__":
     print("ok VPS post-payment persistence fail-closed")
     test_baremetal_postpayment_persistence_failure_stays_fail_closed()
     print("ok Bare Metal post-payment persistence fail-closed")
+    test_order_confirmed_resolution_creates_missing_manual_receipt()
+    print("ok missing success receipt can be manually reconciled")
+    test_no_order_resolution_does_not_invent_success()
+    print("ok no-order REVIEW resolution")
+    test_clear_review_requires_explicit_financial_resolution()
+    print("ok explicit REVIEW resolution required")
     test_clear_review_keeps_hard_stops_if_financial_reconciliation_fails()
-    print("ok REVIEW clearance reconciliation fail-closed")
+    print("ok REVIEW reconciliation failure stays fail-closed")
