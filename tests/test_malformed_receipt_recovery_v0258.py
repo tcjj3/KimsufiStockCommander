@@ -77,7 +77,7 @@ def test_confirmed_legacy_partial_receipt_is_quarantined_and_rebuilt():
         assert len(quarantined)==1,quarantined
         receipts=c._receipt_glob(tid)
         assert len(receipts)==1,receipts
-        assert c._success_receipt_validation_error(receipts[0],tid)===""
+        assert c._success_receipt_validation_error(receipts[0],tid)==""
         assert any(
             x.get("receipt")==receipts[0].name
             and abs(float(x.get("reservedAmount",0))-11.0)<1e-9
