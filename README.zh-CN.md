@@ -1,13 +1,13 @@
 # Kimsufi Stock Commander
 
-Kimsufi Stock Commander 是一个面向 Windows 的 OVH 服务器库存监控与保守自动下单控制台。稳定版 v0.21.11 以 Kimsufi 为核心；v0.22 扩展到 Kimsufi、So you Start 与 Rise；v0.23 加入 VPS 与标准 Bare Metal；v0.24 加入 Public Cloud Compute/GPU 项目级库存视图；当前 v0.25.7 开发线继续收口库存、价格、鉴权与回归安全边界，并继续复用既有机房、预算、REVIEW、通知、历史与鉴权基础设施。
+Kimsufi Stock Commander 是一个面向 Windows 的 OVH 服务器库存监控与保守自动下单控制台。稳定版 v0.21.11 以 Kimsufi 为核心；v0.22 扩展到 Kimsufi、So you Start 与 Rise；v0.23 加入 VPS 与标准 Bare Metal；v0.24 加入 Public Cloud Compute/GPU 项目级库存视图；当前 v0.25.8 开发线继续回收历史事故并收口库存、价格、鉴权、交易恢复与持久化安全边界，并继续复用既有机房、预算、REVIEW、通知、历史与鉴权基础设施。
 
 > **当前公开版本：v0.21.11**  
-> **main 开发线：v0.25.7-dev（Eco + VPS + Standard Bare Metal + Public Cloud Compute/GPU + regression hardening）**  
+> **main 开发线：v0.25.8-dev（Eco + VPS + Standard Bare Metal + Public Cloud Compute/GPU + historical regression hardening）**  
 > **许可证：MIT**  
 > 本项目为独立社区工具，与 OVHcloud/Kimsufi 无隶属或官方支持关系。
 
-## 当前鉴权模型（v0.25.7-dev）
+## 当前鉴权模型（v0.25.8-dev）
 
 当前 main 不再使用 Read/Admin 双层权限。应用层鉴权只有一个可选的全权限 Token 边界：
 
@@ -254,6 +254,17 @@ quantity=1 checkout
 
 任何不明确 checkout 结果都会进入 REVIEW，并解除全局自动下单武装，直到使用者核对服务商侧订单/付款状态。
 
+### REVIEW 的人工结算
+
+v0.25.8 不再提供含糊的单一“清除 REVIEW”语义。核对 OVH 后必须明确选择：
+
+- **确认未成交**：不创建新的 success receipt；已有完整成功凭据仍按事实对账；
+- **确认已成交**：若本次成功 receipt 缺失/未完整持久化，先从 active marker 重建人工确认 receipt、预算 ledger 与 completedQty，然后才解除 REVIEW/active。
+
+success receipt、active marker 与 REVIEW marker 均以原子方式发布。历史 malformed success receipt 不会仅凭文件名计入 quota/预算，而是强制 REVIEW + 全局 AutoOrder disarm，并在人工处理后以 `.invalid` 保留原证据。
+
+预算 ledger 采用 copy-on-write：只有磁盘原子写成功后才更新内存状态，避免“RAM 里看似已记账、磁盘实际没写成”的恢复漏洞。
+
 ## Availability ≠ Orderability
 
 availability 数据可能出现当前 cart/order options 无法构造的配置。
@@ -326,7 +337,7 @@ Get-ChildItem .\tests\test_*.py | ForEach-Object { py -3 $_.FullName }
 node --check .\ui\app.js
 ```
 
-测试覆盖价格映射、可下单性、订单安全、snapshot 并发、UI pending、回放/优化、Tray/后端解耦、API 鉴权、浏览器鉴权和 Tray 鉴权。
+测试覆盖价格映射、可下单性、订单安全、post-payment 持久化、REVIEW 双结算、历史 malformed receipt 迁移、snapshot 并发、UI pending、aggregate 请求风暴、Tray/后端解耦、API/浏览器/Tray 鉴权。CI 还会自动发现并执行所有零参数 `test_*` 函数，防止测试函数存在却未实际运行。
 
 ## Legacy watcher
 
