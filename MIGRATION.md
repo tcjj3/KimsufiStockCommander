@@ -1,5 +1,29 @@
 ﻿# 从旧 PowerShell watcher 到 Stock Commander
 
+## v0.25.5-dev -> v0.25.6-dev
+
+认证模型完成从 v0.21 Read/Admin 双层权限到单一可选 API Token 边界的迁移。
+
+新配置：
+
+- `KimsufiServer.json` 默认只保留 `authTokenEnv=KSC_API_TOKEN`；
+- `KimsufiTray.json` 默认只读取 `KSC_API_TOKEN`；
+- `KSC_READ_TOKEN` / `KSC_ADMIN_TOKEN` 不再被新配置自动扫描；
+- 旧配置若显式保留 `readTokenEnv` / `adminTokenEnv`，对应变量仍作为全权限 Token 兼容；
+- Web 和 Tray 不再存在 Read→Admin 提权、一次性 Admin Token 或“降回 Read”；
+- Tray 的 3 秒通知轮询从完整 `/api/state` 改为轻量 `/api/state/core`。
+
+`generate-api-token.ps1` 的默认行为也改变：现在只生成一个 `KSC_API_TOKEN` 并打印，**不会写入 Windows User Environment**。只有显式传入 `-SetUserEnvironment` 才持久写入。
+
+如果曾使用 v0.21 token helper，可先清理历史 User 环境变量：
+
+```powershell
+powershell -File .\generate-api-token.ps1 -ClearUserEnvironment
+```
+
+之后重新打开终端。若部署位于可信 VPN/LAN 边界且不需要应用层认证，可保持 `authEnabled=false`。
+
+
 旧脚本保存在 `legacy/watch-kimsufi-autoorder-P1Y.ps1`，用于对照，不由新程序自动执行。
 
 ## 旧逻辑 -> 新逻辑
