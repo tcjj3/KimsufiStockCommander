@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
-APP_VERSION = "0.25.5-dev"
+APP_VERSION = "0.25.6-dev"
 CATALOG_OPTION_CACHE_SCHEMA = 2
 DEFAULT_PORT = 8765
 PYTHON_BITS = struct.calcsize("P") * 8
@@ -8492,6 +8492,8 @@ class Handler(BaseHTTPRequestHandler):
     admin_token: str = ""
     legacy_token: str = ""
     auth_mode: str = "disabled"
+    auth_config_requested: bool = False
+    configured_credential_sources: tuple[str, ...] = ()
     read_token_env: str = "KSC_READ_TOKEN"
     admin_token_env: str = "KSC_ADMIN_TOKEN"
     legacy_token_env: str = "KSC_API_TOKEN"
@@ -8549,7 +8551,8 @@ class Handler(BaseHTTPRequestHandler):
         return []
 
     def _admin_available(self) -> bool:
-        return (not self.auth_enabled) or bool(self.admin_token or self.legacy_token)
+        # v0.25.6: every accepted API credential is full-control.
+        return (not self.auth_enabled) or bool(self.read_token or self.admin_token or self.legacy_token)
 
     def _send_unauthorized(self) -> None:
         data = json.dumps({
@@ -8692,6 +8695,9 @@ class Handler(BaseHTTPRequestHandler):
                     "version": APP_VERSION,
                     "authRequired": True,
                     "authenticated": False,
+                    "authMode": self.auth_mode,
+                    "authConfigRequested": bool(self.auth_config_requested),
+                    "configuredCredentialSources": list(self.configured_credential_sources),
                 })
             else:
                 health = dict(self.commander.health_status())
@@ -8702,6 +8708,8 @@ class Handler(BaseHTTPRequestHandler):
                     "capabilities": self._capabilities_for_role(role or "admin"),
                     "adminAvailable": self._admin_available(),
                     "authMode": self.auth_mode,
+                    "authConfigRequested": bool(self.auth_config_requested),
+                    "configuredCredentialSources": list(self.configured_credential_sources),
                 })
                 self._send_json(health)
             return
@@ -8910,12 +8918,27 @@ def _global_instance_lock_path() -> Path:
         return Path(base) / "KimsufiStockCommander" / "global-instance.lock"
     return Path.home() / ".kimsufi-stock-commander" / "global-instance.lock"
 
+def _config_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    token = str(value).strip().lower()
+    if token in {"1", "true", "yes", "on"}:
+        return True
+    if token in {"0", "false", "no", "off", ""}:
+        return False
+    return default
+
+
 def _server_security_config(root: Path) -> dict[str, Any]:
     raw = load_json(root / "KimsufiServer.json", {})
     return {
-        "authEnabled": bool(raw.get("authEnabled", False)),
-        # v0.21 capability tokens.  authTokenEnv remains as the legacy single-
-        # token fallback so v0.20 installations upgrade without breaking.
+        "authEnabled": _config_bool(raw.get("authEnabled", False), False),
+        # Token variable names are retained as compatibility aliases only.
+        # All non-empty configured credentials grant the same full-control role.
         "readTokenEnv": str(raw.get("readTokenEnv", "KSC_READ_TOKEN") or "KSC_READ_TOKEN").strip(),
         "adminTokenEnv": str(raw.get("adminTokenEnv", "KSC_ADMIN_TOKEN") or "KSC_ADMIN_TOKEN").strip(),
         "authTokenEnv": str(raw.get("authTokenEnv", "KSC_API_TOKEN") or "KSC_API_TOKEN").strip(),
@@ -8939,6 +8962,14 @@ def main() -> int:
     configured_read_token = str(os.environ.get(read_token_env, "") or "")
     configured_admin_token = str(os.environ.get(admin_token_env, "") or "")
     configured_legacy_token = str(os.environ.get(legacy_token_env, "") or "")
+    auth_config_requested = bool(auth_enabled)
+    configured_sources = tuple(
+        env_name for env_name, token in (
+            (read_token_env, configured_read_token),
+            (admin_token_env, configured_admin_token),
+            (legacy_token_env, configured_legacy_token),
+        ) if token
+    )
     read_token = ""
     admin_token = ""
     legacy_token = ""
@@ -9002,6 +9033,8 @@ def main() -> int:
     Handler.admin_token = admin_token if auth_enabled else ""
     Handler.legacy_token = legacy_token if auth_enabled else ""
     Handler.auth_mode = auth_mode
+    Handler.auth_config_requested = auth_config_requested
+    Handler.configured_credential_sources = configured_sources
     Handler.read_token_env = read_token_env
     Handler.admin_token_env = admin_token_env
     Handler.legacy_token_env = legacy_token_env
@@ -9014,7 +9047,12 @@ def main() -> int:
     print(f"Kimsufi Stock Commander v{APP_VERSION}")
     print(f"Dashboard: {url}")
     print(f"Mode: {'DEMO (checkout blocked)' if args.demo else 'LIVE backend (auto-order remains disarmed until enabled in UI)'}")
-    print(f"API auth: {'ENABLED (' + auth_mode + ')' if auth_enabled else 'disabled'}")
+    print(f"API auth requested by config: {'yes' if auth_config_requested else 'no'}")
+    print(
+        "API credential variables present: "
+        + (", ".join(configured_sources) if configured_sources else "none")
+    )
+    print(f"Effective API auth: {'ENABLED (' + auth_mode + ')' if auth_enabled else 'disabled'}")
     if args.open_browser:
         threading.Timer(0.7, lambda: webbrowser.open(url)).start()
     try:
