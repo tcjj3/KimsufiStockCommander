@@ -45,6 +45,39 @@ with tempfile.TemporaryDirectory() as td:
     app_root = Path(td)
     (app_root / "ui").mkdir()
     c = Commander(app_root, demo=True)
+    row = {
+        "id": "vps|timeout-plan",
+        "productFamily": "vps",
+        "planCode": "timeout-plan",
+        "monthlyPrice": 4.49,
+        "currency": "EUR",
+    }
+    c.product_catalogs["vps"] = [row]
+    c.settings["productFamilies"] = ["eco", "vps"]
+    c.settings["orderDefaults"]["priceDuration"] = "P1Y"
+    c.settings["orderDefaults"]["priceMode"] = "upfront12"
+    c.refresh_public_product_pricing = lambda family, plans, force=False: {
+        plan: "timed out creating public pricing cart" for plan in plans
+    }
+    c.estimate_product_checkout = lambda *args, **kwargs: (_ for _ in ()).throw(
+        TimeoutError("simulated cart timeout")
+    )
+    result = c.product_pricing_estimates({"ids": [row["id"]]})
+    estimate = result["estimates"][row["id"]]
+    assert estimate["complete"] is False
+    assert estimate["estimateOnly"] is True
+    assert estimate["reason"] == "pricing_backend_unavailable_catalog_projection"
+    assert abs(float(estimate["amount"]) - 53.88) < 1e-9
+    assert estimate["optionEstimateComplete"] is False
+    assert estimate["incompleteOptionFamilies"] == ["pricing_options_unavailable"]
+    assert "simulated cart timeout" in estimate["pricingError"]
+    # This is display-only fallback data. It must never masquerade as a checkout-confirmed price.
+    assert estimate["complete"] is False
+
+with tempfile.TemporaryDirectory() as td:
+    app_root = Path(td)
+    (app_root / "ui").mkdir()
+    c = Commander(app_root, demo=True)
     tid = "ksb-demo"
     c.targets[tid] = {
         "id": tid, "planCode": "25skb01", "name": "KS-B",
@@ -89,4 +122,4 @@ assert "ConfigurationLabelDatacenter" in patcher
 assert "gofmt -w" in patcher
 assert "go build -trimpath" in patcher
 
-print("v0.25.5 product projection + notifier datacenter compatibility: OK")
+print("v0.25.7 product projection + timeout fallback + notifier datacenter compatibility: OK")
