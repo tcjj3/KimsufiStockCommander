@@ -91,16 +91,13 @@ $script:HttpClient.Timeout = [TimeSpan]::FromSeconds([Math]::Max(1, [int]$cfg.re
 function Get-ConfiguredApiToken {
     $names = New-Object 'System.Collections.Generic.List[string]'
     if (-not [string]::IsNullOrWhiteSpace([string]$cfg.apiTokenEnv)) { [void]$names.Add([string]$cfg.apiTokenEnv) }
-    foreach ($name in @('KSC_API_TOKEN','KSC_READ_TOKEN','KSC_ADMIN_TOKEN')) {
-        if (-not $names.Contains($name)) { [void]$names.Add($name) }
-    }
+    if (-not $names.Contains('KSC_API_TOKEN')) { [void]$names.Add('KSC_API_TOKEN') }
     foreach ($name in $names) {
         $value = [Environment]::GetEnvironmentVariable($name, 'Process')
         if (-not [string]::IsNullOrWhiteSpace([string]$value)) { return [string]$value }
     }
     return ''
 }
-
 function Get-EffectiveApiToken { return Get-ConfiguredApiToken }
 function Get-AuthHeaders([string]$Token = "") {
     $tokenValue = $Token
