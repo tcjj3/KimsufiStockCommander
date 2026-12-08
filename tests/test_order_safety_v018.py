@@ -122,6 +122,36 @@ def test_autopay_requires_finite_budget_by_default():
     td.cleanup()
 
 
+def test_cli_spawn_oserror_is_deterministic_precheckout():
+    td, c, tid = make_commander()
+    c.run_cli = lambda args, timeout=90: (_ for _ in ()).throw(
+        FileNotFoundError("simulated notifier executable missing")
+    )
+    c.maybe_order(tid, 'gra')
+    t = c.targets[tid]
+    assert t['review'] is False, t
+    assert t['autoOrder'] is False, t
+    assert t['lastOrderResult'] == 'cli_spawn_failed', t
+    assert not c._active_order_path(tid).exists()
+    assert not c._review_lock_path(tid).exists()
+    td.cleanup()
+
+
+def test_unknown_cli_exception_preserves_active_and_enters_review():
+    td, c, tid = make_commander()
+    c.run_cli = lambda args, timeout=90: (_ for _ in ()).throw(
+        RuntimeError("simulated Commander-side failure after child may have started")
+    )
+    c.maybe_order(tid, 'gra')
+    t = c.targets[tid]
+    assert t['review'] is True, t
+    assert t['autoOrder'] is False, t
+    assert c.settings['autoOrderArmed'] is False
+    assert c._active_order_path(tid).exists()
+    assert c._review_lock_path(tid).exists()
+    td.cleanup()
+
+
 def test_restart_with_surviving_active_marker_disarms_account_level_autoorder():
     td, c, tid = make_commander()
     c.settings['autoOrderArmed'] = True
@@ -199,5 +229,9 @@ if __name__ == '__main__':
     test_persistence_failure_after_confirmed_checkout_never_retries()
     test_preexisting_active_marker_is_hard_stop()
     test_autopay_requires_finite_budget_by_default()
+    test_cli_spawn_oserror_is_deterministic_precheckout()
+    test_unknown_cli_exception_preserves_active_and_enters_review()
+    test_restart_with_surviving_active_marker_disarms_account_level_autoorder()
+    test_restart_reconciliation_disarms_receipt_complete_target()
     test_readd_same_target_restores_receipt_quota()
-    print('v0.18 order safety tests: OK')
+    print('v0.25.8 historical order safety tests: OK')
