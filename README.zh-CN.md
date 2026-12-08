@@ -1,11 +1,23 @@
 # Kimsufi Stock Commander
 
-Kimsufi Stock Commander 是一个面向 Windows 的 OVH 服务器库存监控与保守自动下单控制台。稳定版 v0.21.11 以 Kimsufi 为核心；v0.22 扩展到 Kimsufi、So you Start 与 Rise；v0.23 加入 VPS 与标准 Bare Metal；v0.24 开发线进一步加入 Public Cloud Compute/GPU 项目级库存视图，并继续复用既有机房、预算、REVIEW、通知、历史与鉴权基础设施。
+Kimsufi Stock Commander 是一个面向 Windows 的 OVH 服务器库存监控与保守自动下单控制台。稳定版 v0.21.11 以 Kimsufi 为核心；v0.22 扩展到 Kimsufi、So you Start 与 Rise；v0.23 加入 VPS 与标准 Bare Metal；v0.24 加入 Public Cloud Compute/GPU 项目级库存视图；当前 v0.25.7 开发线继续收口库存、价格、鉴权与回归安全边界，并继续复用既有机房、预算、REVIEW、通知、历史与鉴权基础设施。
 
 > **当前公开版本：v0.21.11**  
-> **main 开发线：v0.24.0-dev（Eco + VPS + Standard Bare Metal + Public Cloud Compute/GPU）**  
+> **main 开发线：v0.25.7-dev（Eco + VPS + Standard Bare Metal + Public Cloud Compute/GPU + regression hardening）**  
 > **许可证：MIT**  
 > 本项目为独立社区工具，与 OVHcloud/Kimsufi 无隶属或官方支持关系。
+
+## 当前鉴权模型（v0.25.7-dev）
+
+当前 main 不再使用 Read/Admin 双层权限。应用层鉴权只有一个可选的全权限 Token 边界：
+
+- 可信 VPN/LAN 内若不需要 Commander 再加一层认证，可保持 `KimsufiServer.json` 中 `"authEnabled": false`；
+- 若启用认证，使用 `KSC_API_TOKEN`；
+- `authEnabled=true` 但配置的 Token 缺失或无效时，Commander 会拒绝启动，不会静默退回无鉴权；
+- `KSC_READ_TOKEN` / `KSC_ADMIN_TOKEN` 仅在旧 JSON **显式引用这些名字**时作为等权兼容别名读取，新配置不会自动扫描它们；
+- `generate-api-token.ps1` 默认只生成 Token，不写 Windows User Environment。需要持久化时显式使用 `-SetUserEnvironment`；清理历史变量使用 `-ClearUserEnvironment`。
+
+> 文档后部的 v0.21.x Read/Admin、Admin Step-up 内容是历史版本记录，不是当前配置指南。
 
 ## ⚠️ 自动下单前必读
 

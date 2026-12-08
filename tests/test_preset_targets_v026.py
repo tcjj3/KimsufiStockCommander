@@ -83,6 +83,6 @@ assert "function updateProductTargetField" in js
 assert "product-watch" in js and "product-auto" in js
 assert "openManualEcoTarget" in js and "saveManualEcoTarget" in js
 assert "预设 / 添加 Eco 目标" in html
-assert "<th>监控</th><th>自动下单</th><th>优先级</th><th>目标 / 完成</th><th>状态</th><th>操作</th>" in html
+assert "<th>监控</th>\n          <th>自动下单</th>\n          <th>优先级</th>\n          <th>目标 / 完成</th>\n          <th>预算占用</th>\n          <th>状态</th>\n          <th>高级</th>" in html
 assert "id=\"vpsTargetConfig\"" in html
 print("v0.26 preset targets / timeout / unified product controls: OK")

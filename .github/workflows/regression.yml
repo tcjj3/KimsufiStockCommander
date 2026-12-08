@@ -1,0 +1,37 @@
+name: regression
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: regression-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-regression:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python syntax
+        shell: pwsh
+        run: python -m compileall -q KimsufiStockCommander.py tests
+      - name: JavaScript syntax
+        shell: pwsh
+        run: node --check ui/app.js
+      - name: Run script regressions
+        shell: pwsh
+        run: |
+          $failed = @()
+          Get-ChildItem tests\test_*.py | Sort-Object Name | ForEach-Object {
+            Write-Host "=== $($_.Name) ==="
+            & python $_.FullName
+            if ($LASTEXITCODE -ne 0) { $failed += $_.Name }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Error ("Failed tests: " + ($failed -join ", "))
+            exit 1
+          }

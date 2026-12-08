@@ -1,5 +1,16 @@
 ﻿# 从旧 PowerShell watcher 到 Stock Commander
 
+## v0.25.6-dev -> v0.25.7-dev
+
+本轮是回归收口，不改变“单一可选 API Token 边界”的设计，但修正了一个关键安全回归：
+
+- 如果 `authEnabled=true`，而配置明确指定的 Token 环境变量中没有有效凭据，Commander 现在会拒绝启动（exit 3），**不会再静默退回无鉴权模式**；
+- 新配置仍只自动读取 `KSC_API_TOKEN`；Windows User 环境中遗留的 `KSC_READ_TOKEN` / `KSC_ADMIN_TOKEN` 不会被偷偷重新启用；
+- 旧配置只有在 JSON 中显式保留 `readTokenEnv` / `adminTokenEnv` 时，才继续把对应变量作为等权全权限 Token 读取；
+- `KimsufiTray.remote-example.json` 已统一到 `KSC_API_TOKEN`；
+- Tray 只把 HTTP 401 判定为 Token 无效；403 不再误报成凭据错误；
+- 公共 pricing cart/API 暂时不可用时，产品表可以从 catalog 月价给出明确标记的参考投影；该投影保持 `complete=false`，不会放宽自动下单价格预检。
+
 ## v0.25.5-dev -> v0.25.6-dev
 
 认证模型完成从 v0.21 Read/Admin 双层权限到单一可选 API Token 边界的迁移。

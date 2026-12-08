@@ -5,7 +5,7 @@ py = (root / "KimsufiStockCommander.py").read_text(encoding="utf-8-sig")
 js = (root / "ui" / "app.js").read_text(encoding="utf-8")
 ps = (root / "start-live.ps1").read_text(encoding="utf-8-sig")
 
-assert 'APP_VERSION = "0.24.0-dev"' in py
+assert 'APP_VERSION = "0.25.7-dev"' in py
 assert 'PYTHON_BITS = struct.calcsize("P") * 8' in py
 assert 'json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))' in py
 assert 'for chunk in encoder.iterencode(obj):' in py
@@ -18,8 +18,8 @@ assert 'self.settings["autoOrderArmed"] = False' in py
 assert 'self.snapshot_cache = None' in py
 assert 'stockHistoryCacheEntries' in py
 assert 'return self._stock_history_cache' in py
-assert "'/api/state?light=1'" in js
-assert 'catalogChanged' in js
+assert "api('/api/state/core'" in js
+assert 'const ecoChanged=' in js and 'const productsChanged=' in js
 assert '32-bit Python' in js
 assert '-3-64' in ps
 assert '"-d", datacenter,' in py

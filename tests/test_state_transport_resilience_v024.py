@@ -15,7 +15,7 @@ assert "except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):"
 assert "r.json().catch(()=>({}))" not in js
 assert "return {ok:false,error:e,status:r.status}" in js
 assert "assertStatePayload" in js
-assert "状态接口响应缺少 settings" in js
+assert "核心状态响应缺少 settings" in js
 assert "api('/api/state/core'" in js
 assert "api('/api/catalog/eco'" in js
 assert "/api/catalog/products?family=" in js

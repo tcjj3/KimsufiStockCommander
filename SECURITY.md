@@ -12,7 +12,7 @@ The default server bind address is `127.0.0.1`. If you bind to `0.0.0.0` or anot
 
 HTTP does not encrypt Bearer Tokens. Across an untrusted network, use HTTPS or an encrypted tunnel.
 
-## Web/API authentication (v0.25.6+)
+## Web/API authentication (v0.25.7+)
 
 Authentication has one optional boundary only:
 
@@ -49,7 +49,7 @@ powershell -File .\generate-api-token.ps1 -ClearUserEnvironment
 
 At startup Commander prints only safe authentication diagnostics: whether auth was requested, which environment-variable **names** are present, and the effective auth mode. It never prints Token values. The same safe source names are exposed by `/api/health`.
 
-If `authEnabled=true` but no configured credential source contains a Token, effective API auth is disabled rather than inventing a credential.
+If `authEnabled=true` but none of the explicitly configured credential sources contains a valid Token, Commander **refuses to start**. It never silently falls back to unauthenticated access. Stale legacy `KSC_READ_TOKEN` / `KSC_ADMIN_TOKEN` variables do not satisfy a new configuration unless that configuration explicitly names them.
 
 ## Credentials
 

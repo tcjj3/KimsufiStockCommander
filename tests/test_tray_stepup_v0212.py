@@ -4,7 +4,7 @@ root = Path(__file__).resolve().parents[1]
 ps = (root / "KimsufiTray.ps1").read_text(encoding="utf-8-sig")
 py = (root / "KimsufiStockCommander.py").read_text(encoding="utf-8")
 
-assert 'APP_VERSION = "0.25.6-dev"' in py
+assert 'APP_VERSION = "0.25.7-dev"' in py
 assert 'function Show-AdminElevationDialog' not in ps
 assert 'SessionAdminToken' not in ps
 assert 'AdminVerifyGeneration' not in ps
@@ -18,4 +18,4 @@ assert 'function Invoke-AdminAction' in ps
 assert 'Start-AdminPost $ActionLabel $Path (Get-EffectiveApiToken)' in ps
 assert '$pollItem.Text = \'立即轮询\'' in ps
 assert '$catalogItem.Text = \'刷新目录\'' in ps
-print('v0.25.6 Tray single-boundary auth regression: OK')
+print('v0.25.7 Tray single-boundary auth regression: OK')

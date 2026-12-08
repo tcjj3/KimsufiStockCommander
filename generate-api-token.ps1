@@ -1,27 +1,22 @@
 ﻿# Kimsufi Stock Commander token helper
 # Compatible with Windows PowerShell 5.1 and PowerShell 7.
 #
-# v0.25.6 security model:
+# v0.25.7 security model:
 #   - one optional API authentication boundary;
-#   - any configured KSC_*_TOKEN is full-control;
-#   - no Read/Admin privilege ladder;
+#   - the current credential name is KSC_API_TOKEN;
+#   - no Read/Admin privilege ladder or legacy token generation;
 #   - default generation NEVER modifies persistent User environment.
 #
 # Examples:
 #   powershell -File .\generate-api-token.ps1
 #   powershell -File .\generate-api-token.ps1 -SetUserEnvironment
-#   powershell -File .\generate-api-token.ps1 -Name KSC_READ_TOKEN
 #   powershell -File .\generate-api-token.ps1 -ClearUserEnvironment
-#
-# Legacy -Role Read/Admin/Both/Legacy remains accepted only for compatibility.
-# It no longer implies different permissions.
 
 $ErrorActionPreference = "Stop"
 
 $TokenName = "KSC_API_TOKEN"
 $SetUserEnvironment = $false
 $ClearUserEnvironment = $false
-$LegacyRole = ""
 
 function Convert-ToBoolean([string]$Value) {
   if($null -eq $Value) { return $true }
@@ -41,25 +36,6 @@ function Convert-ToBoolean([string]$Value) {
 for($i = 0; $i -lt $args.Count; $i++) {
   $arg = [string]$args[$i]
   switch -Regex ($arg) {
-    '^-Name$' {
-      if($i + 1 -ge $args.Count) { throw "-Name 后需要环境变量名。" }
-      $i++
-      $TokenName = [string]$args[$i]
-      continue
-    }
-    '^-Role$' {
-      if($i + 1 -ge $args.Count) { throw "-Role 后需要 Read、Admin、Both 或 Legacy。" }
-      $i++
-      $LegacyRole = [string]$args[$i]
-      switch($LegacyRole.Trim().ToLowerInvariant()) {
-        'read'   { $TokenName = "KSC_READ_TOKEN" }
-        'admin'  { $TokenName = "KSC_ADMIN_TOKEN" }
-        'legacy' { $TokenName = "KSC_API_TOKEN" }
-        'both'   { $TokenName = "KSC_API_TOKEN" }
-        default  { throw "无效 Role '$LegacyRole'。兼容值：Read、Admin、Both、Legacy。" }
-      }
-      continue
-    }
     '^-SetUserEnvironment$' {
       if($i + 1 -lt $args.Count -and -not ([string]$args[$i + 1]).StartsWith('-')) {
         $i++
@@ -85,10 +61,7 @@ for($i = 0; $i -lt $args.Count; $i++) {
       Write-Host "用法："
       Write-Host "  powershell -File .\generate-api-token.ps1"
       Write-Host "  powershell -File .\generate-api-token.ps1 -SetUserEnvironment"
-      Write-Host "  powershell -File .\generate-api-token.ps1 -Name KSC_READ_TOKEN"
       Write-Host "  powershell -File .\generate-api-token.ps1 -ClearUserEnvironment"
-      Write-Host ""
-      Write-Host "兼容：-Role Read/Admin/Both/Legacy。所有 Token 权限完全相同。"
       exit 0
     }
     default {
@@ -106,10 +79,6 @@ if($ClearUserEnvironment) {
   if($args.Count -eq 1) { exit 0 }
 }
 
-if([string]::IsNullOrWhiteSpace($TokenName)) {
-  throw "Token 环境变量名不能为空。"
-}
-
 function New-KscToken {
   $bytes = New-Object byte[] 32
   $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
@@ -124,10 +93,6 @@ if($SetUserEnvironment) {
   Write-Host "已按显式要求写入当前用户环境变量 $TokenName。请重启 Commander/Tray 后生效。" -ForegroundColor Yellow
 } else {
   Write-Host "未修改任何持久环境变量。" -ForegroundColor Green
-}
-
-if($LegacyRole) {
-  Write-Host "提示：-Role $LegacyRole 仅作为旧参数兼容；当前服务端不存在 Read/Admin 权限差异。" -ForegroundColor DarkYellow
 }
 
 Write-Host ""
