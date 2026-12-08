@@ -5097,6 +5097,13 @@ class Commander:
                 t["resolvedCheckoutEstimateCurrency"] = str(estimate.get("currency", "") or "")
                 t["resolvedCheckoutEstimateComplete"] = bool(estimate.get("complete"))
                 t["resolvedCheckoutEstimateReason"] = str(estimate.get("reason", ""))
+                t["resolvedCheckoutEstimateOnly"] = bool(estimate.get("estimateOnly"))
+                t["resolvedCheckoutProjectionMonths"] = estimate.get("projectionMonths")
+                t["resolvedCheckoutProjectionSource"] = str(estimate.get("projectionSource", "") or "")
+                t["resolvedCheckoutProjectionSourceDuration"] = str(estimate.get("projectionSourceDuration", "") or "")
+                t["resolvedCheckoutProjectionSourceMode"] = str(estimate.get("projectionSourceMode", "") or "")
+                t["resolvedCheckoutOptionEstimateComplete"] = bool(estimate.get("optionEstimateComplete", True))
+                t["resolvedCheckoutIncompleteOptionFamilies"] = list(estimate.get("incompleteOptionFamilies", []))
                 t["resolvedOptionPriceBreakdown"] = list(estimate.get("options", []))
                 atomic_write_json(self.targets_path, self.targets)
         return estimate
