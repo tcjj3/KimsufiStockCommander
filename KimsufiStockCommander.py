@@ -987,6 +987,11 @@ class Commander:
                 fields[key.strip()] = value.strip()
         if str(fields.get("Target", "")) != str(target_id):
             return "target_mismatch"
+        raw_time = str(fields.get("Time", "") or "").strip()
+        try:
+            datetime.fromisoformat(raw_time)
+        except Exception:
+            return "time_missing_or_invalid"
         if not str(fields.get("Currency", "")).strip():
             return "currency_missing"
         raw_reserve = str(fields.get("BudgetReserve", "")).strip()
@@ -996,6 +1001,11 @@ class Commander:
             return "budget_reserve_missing_or_invalid"
         if not math.isfinite(reserve) or reserve < 0:
             return "budget_reserve_invalid"
+        if not (
+            str(fields.get("Confirmation", "") or "").strip()
+            or str(fields.get("OrderId", "") or "").strip()
+        ):
+            return "success_confirmation_missing"
         return ""
 
     def _partition_success_receipts(self, target_id: str) -> tuple[list[Path], list[tuple[Path, str]]]:
@@ -1007,6 +1017,42 @@ class Commander:
                 malformed.append((receipt, error))
             else:
                 valid.append(receipt)
+        return valid, malformed
+
+    def _apply_receipt_quota_to_target(
+        self, target_id: str, target: dict[str, Any]
+    ) -> tuple[list[Path], list[tuple[Path, str]]]:
+        valid, malformed = self._partition_success_receipts(target_id)
+        target["completedQty"] = max(
+            int(target.get("completedQty", 0) or 0), len(valid)
+        )
+        if malformed:
+            details = ", ".join(
+                f"{path.name} ({error})" for path, error in malformed
+            )
+            reason = (
+                "Malformed historical success receipt requires manual REVIEW: "
+                + details
+            )
+            review_path = self._review_lock_path(target_id)
+            if not review_path.exists():
+                durable_write_text(
+                    review_path,
+                    "REVIEW REQUIRED\n"
+                    f"Recovered at={now_iso()}\n"
+                    f"Target={target_id}\n"
+                    "Malformed historical success receipt detected. Its existence "
+                    "cannot safely mean either paid-success or no-order without "
+                    "operator verification.\n"
+                    f"Receipt(s): {details}\n",
+                )
+            target["review"] = True
+            target["reviewReason"] = reason
+            target["autoOrder"] = False
+            target["lastOrderResult"] = "review"
+            if self.settings.get("autoOrderArmed"):
+                self.settings["autoOrderArmed"] = False
+                atomic_write_json(self.settings_path, self.settings)
         return valid, malformed
 
     def _quarantine_malformed_receipt(self, receipt: Path, resolution: str) -> Path:
@@ -1030,8 +1076,7 @@ class Commander:
                     str(target.get("priceDuration", "")) == str(self.settings["orderDefaults"].get("priceDuration", ""))
                     and str(target.get("priceMode", "")) == str(self.settings["orderDefaults"].get("priceMode", ""))
                 )
-            receipts, malformed_receipts = self._partition_success_receipts(tid)
-            target["completedQty"] = max(int(target.get("completedQty", 0)), len(receipts))
+            receipts, malformed_receipts = self._apply_receipt_quota_to_target(tid, target)
             desired = max(1, int(target.get("desiredQty", 1) or 1))
             if int(target["completedQty"]) >= desired:
                 # Startup/recovery reconciliation must converge to the same
@@ -1043,20 +1088,6 @@ class Commander:
                     target["lastOrderResult"] = "quota_reached"
             review_path = self._review_lock_path(tid)
             active_path = self._active_order_path(tid)
-            if malformed_receipts and not review_path.exists():
-                details = ", ".join(
-                    f"{path.name} ({error})" for path, error in malformed_receipts
-                )
-                durable_write_text(
-                    review_path,
-                    "REVIEW REQUIRED\n"
-                    f"Recovered at={now_iso()}\n"
-                    f"Target={tid}\n"
-                    "Malformed historical success receipt detected. Its existence "
-                    "cannot safely mean either paid-success or no-order without "
-                    "operator verification.\n"
-                    f"Receipt(s): {details}\n",
-                )
             if active_path.exists() and not review_path.exists():
                 durable_write_text(
                     review_path,
@@ -3206,7 +3237,7 @@ class Commander:
             t["desiredQty"] = max(1, min(50, int(t.get("desiredQty", 1))))
             t["orderPriority"] = max(0, min(100, int(t.get("orderPriority", 50))))
             t["budgetReserveOverride"] = max(0.0, float(t.get("budgetReserveOverride", 0) or 0))
-            t["completedQty"] = max(int(t.get("completedQty", 0) or 0), len(self._receipt_glob(tid)))
+            self._apply_receipt_quota_to_target(tid, t)
             if preflight is not None:
                 t["baremetalPreflightStatus"] = "safe"
                 t["baremetalPreflightReason"] = str(preflight.get("reason", ""))
@@ -3278,7 +3309,7 @@ class Commander:
             t["desiredQty"] = max(1, min(50, int(t.get("desiredQty", 1))))
             t["orderPriority"] = max(0, min(100, int(t.get("orderPriority", 50))))
             t["budgetReserveOverride"] = max(0.0, float(t.get("budgetReserveOverride", 0) or 0))
-            t["completedQty"] = max(int(t.get("completedQty", 0) or 0), len(self._receipt_glob(tid)))
+            self._apply_receipt_quota_to_target(tid, t)
             if preflight is not None:
                 t["vpsPreflightStatus"] = "safe"
                 t["vpsPreflightReason"] = str(preflight.get("reason", ""))
@@ -3388,7 +3419,7 @@ class Commander:
             t["budgetReserveOverride"] = max(0.0, float(t.get("budgetReserveOverride", 0) or 0))
             # Receipts remain the durable purchase-count source of truth even if a
             # target was removed and re-added in the same live process.
-            t["completedQty"] = max(int(t.get("completedQty", 0) or 0), len(self._receipt_glob(tid)))
+            self._apply_receipt_quota_to_target(tid, t)
             if int(t.get("completedQty", 0)) >= int(t.get("desiredQty", 1)):
                 t["autoOrder"] = False
                 t["lastOrderResult"] = "quota_reached"
