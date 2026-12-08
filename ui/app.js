@@ -1186,7 +1186,9 @@ function openAdvanced(id){
   $('#priceProfile').disabled=$('#inheritPrice').checked;
   $('#targetAutoPay').checked=!!t.autoPay; $('#targetPriority').value=t.orderPriority??50; $('#targetBudgetReserve').value=t.budgetReserveOverride??0;
   $('#reviewText').textContent=t.review?String(t.reviewReason||'REVIEW'):'';
-  $('#clearReview').disabled=!t.review; updatePriceProfileDetail();
+  $('#clearReview').disabled=!t.review;
+  $('#confirmReviewOrder').disabled=!t.review;
+  updatePriceProfileDetail();
   $('#advancedDialog').showModal();
 }
 async function saveAdvanced(){
@@ -1743,7 +1745,24 @@ $('#loadPrices').addEventListener('click',loadPricesForDialog);
 $('#inheritPrice').addEventListener('change',()=>{$('#priceProfile').disabled=$('#inheritPrice').checked;updatePriceProfileDetail()});
 $('#priceProfile').addEventListener('change',updatePriceProfileDetail);
 $('#resolveOptions').addEventListener('click',async()=>{try{const id=$('#dialogTargetId').value;await api('/api/target/resolve-options','POST',{id});await refreshState(false);openAdvanced(id);toast('已重新解析下单选项')}catch(e){toast(e.message)}});
-$('#clearReview').addEventListener('click',async()=>{if(!confirm('确认已人工核对 OVH 订单/支付状态，并清除该目标 REVIEW 锁？'))return;try{const id=$('#dialogTargetId').value;await api('/api/target/clear-review','POST',{id});$('#advancedDialog').close();await refreshState(false);toast('REVIEW 已清除')}catch(e){toast(e.message)}});
+$('#clearReview').addEventListener('click',async()=>{
+  if(!confirm('确认已经在 OVH 核对：本次 REVIEW 没有产生订单/付款？\n\n选择“确定”后只解除安全锁，不会增加 completedQty。'))return;
+  try{
+    const id=$('#dialogTargetId').value;
+    await api('/api/target/clear-review','POST',{id,resolution:'no_order'});
+    $('#advancedDialog').close();await refreshState(false);
+    toast('REVIEW 已按“确认未成交”解除');
+  }catch(e){toast(e.message)}
+});
+$('#confirmReviewOrder').addEventListener('click',async()=>{
+  if(!confirm('确认已经在 OVH 核对：本次 REVIEW 确实产生了订单/付款？\n\nCommander 会先登记 success receipt、预算与 completedQty，全部持久化成功后才解除安全锁。'))return;
+  try{
+    const id=$('#dialogTargetId').value;
+    await api('/api/target/clear-review','POST',{id,resolution:'order_confirmed'});
+    $('#advancedDialog').close();await refreshState(false);
+    toast('已登记人工确认订单并解除 REVIEW');
+  }catch(e){toast(e.message)}
+});
 $('#analyticsTarget').addEventListener('change',refreshAnalytics); $('#analyticsLookback').addEventListener('change',refreshAnalytics);
 $('#replayDcMode').addEventListener('change',updateReplayDcUi); $('#runReplay').addEventListener('click',runReplay); $('#exportReplay').addEventListener('click',exportReplay); $('#runPortfolioReplay').addEventListener('click',runPortfolioReplay); $('#runOptimizer').addEventListener('click',runOptimizer); $('#exportOptimizer').addEventListener('click',exportOptimizer);
 $('#refreshAnalytics').addEventListener('click',refreshAnalytics); $('#exportAnalytics').addEventListener('click',exportAnalytics);
