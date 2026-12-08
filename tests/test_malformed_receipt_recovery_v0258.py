@@ -32,7 +32,7 @@ def seed_legacy_partial_receipt(root, *, tid, persisted_completed=0):
         "BudgetReserve=11.00 EUR\n"
     )
     # Simulate the old pre-atomic receipt writer crashing after part of the file
-    # reached the final path. It deliberately lacks BudgetReserve.
+    # reached the final path. It includes budget fields but lacks the final\n    # Confirmation/OrderId success proof.
     partial=c.data/"receipts"/f"{c._target_hash(tid)}-success-001.txt"
     partial.write_text(
         "SUCCESS\n"
