@@ -90,6 +90,37 @@ def test_baremetal_active_marker_failure_never_creates_cart_or_review():
         assert not c._review_lock_path(tid).exists()
 
 
+def test_eco_precheckout_order_log_failure_never_runs_notifier_or_review():
+    with tempfile.TemporaryDirectory() as td:
+        app=Path(td); (app/"ui").mkdir()
+        c=Commander(app,demo=True)
+        tid="eco-logfail|ram|disk"
+        c.targets[tid]={
+            "id":tid,"productFamily":"eco","planCode":"eco","name":"Eco",
+            "memory":"ram","storage":"disk","autoOrder":True,"review":False,
+            "desiredQty":1,"completedQty":0,
+        }
+        # Point orders_path at an existing directory so the pre-run append fails
+        # deterministically before run_cli can start.
+        c.orders_path = c.data
+        calls=[]
+        c.run_cli=lambda *a,**k: calls.append(a) or (_ for _ in ()).throw(
+            AssertionError("notifier must not run after local precheckout log failure")
+        )
+
+        c._perform_single_order(
+            tid,"gra","P1M","default",
+            {"reservedAmount":10.0,"currency":"EUR","baseAmount":10.0},
+        )
+
+        assert calls==[]
+        assert c.targets[tid]["autoOrder"] is False
+        assert c.targets[tid]["lastOrderResult"]=="precheckout_log_write_failed"
+        assert c.targets[tid].get("review") is False
+        assert not c._review_lock_path(tid).exists()
+        assert not c._active_order_path(tid).exists()
+
+
 def test_disk_full_marker_failure_enters_storage_degraded_not_financial_review():
     with tempfile.TemporaryDirectory() as td:
         app=Path(td); (app/"ui").mkdir()
@@ -114,5 +145,6 @@ if __name__=="__main__":
     test_eco_active_marker_failure_never_enters_checkout_or_review()
     test_vps_active_marker_failure_never_creates_cart_or_review()
     test_baremetal_active_marker_failure_never_creates_cart_or_review()
+    test_eco_precheckout_order_log_failure_never_runs_notifier_or_review()
     test_disk_full_marker_failure_enters_storage_degraded_not_financial_review()
     print("v0.25.8 precheckout active-marker failure classification: OK")
