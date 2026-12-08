@@ -25,10 +25,14 @@ def make_root(td, legacy_aliases=False):
     (dst/'KimsufiServer.json').write_text(json.dumps(cfg),encoding='utf-8')
     return dst
 
-def start_case(td,tokens,legacy_aliases=False):
-    root=make_root(td,legacy_aliases=legacy_aliases);port=free_port();env=os.environ.copy();env['LOCALAPPDATA']=str(Path(td)/'local')
+def clean_env(td,tokens):
+    env=os.environ.copy();env['LOCALAPPDATA']=str(Path(td)/'local')
     for name in ('KSC_READ_TOKEN','KSC_ADMIN_TOKEN','KSC_API_TOKEN'):env.pop(name,None)
     env.update(tokens)
+    return env
+
+def start_case(td,tokens,legacy_aliases=False):
+    root=make_root(td,legacy_aliases=legacy_aliases);port=free_port();env=clean_env(td,tokens)
     proc=subprocess.Popen(
         [sys.executable,str(root/'KimsufiStockCommander.py'),'--demo','--host','127.0.0.1','--port',str(port)],
         env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
@@ -46,28 +50,33 @@ def start_case(td,tokens,legacy_aliases=False):
     proc.terminate();proc.wait(timeout=5)
     raise AssertionError('server did not start')
 
+def failed_start(td,tokens,legacy_aliases=False):
+    root=make_root(td,legacy_aliases=legacy_aliases);port=free_port();env=clean_env(td,tokens)
+    p=subprocess.run(
+        [sys.executable,str(root/'KimsufiStockCommander.py'),'--demo','--host','127.0.0.1','--port',str(port)],
+        env=env,capture_output=True,text=True,timeout=10,
+    )
+    return p
+
 def stop(proc):
     proc.terminate()
     try:proc.wait(timeout=5)
     except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=5)
 
 def main():
-    # authEnabled=true but no configured credential => trusted/no-auth full access.
+    # Explicit auth must never silently fall open when its configured credential is missing.
     with tempfile.TemporaryDirectory() as td:
-        proc,base,h=start_case(td,{})
-        try:
-            assert h['authRequired'] is False,h
-            assert h['authConfigRequested'] is True,h
-            assert h['configuredCredentialSources']==[],h
-        finally:stop(proc)
+        p=failed_start(td,{})
+        assert p.returncode==3,p
+        assert 'Refusing to start rather than disabling authentication' in p.stderr,p.stderr
+        assert 'KSC_API_TOKEN' in p.stderr,p.stderr
 
-    # Critical v0.25.6 rule: stale legacy variables are ignored by new configs.
+    # Stale legacy variables are ignored by a new single-token config, and therefore
+    # cannot accidentally satisfy authEnabled=true.
     with tempfile.TemporaryDirectory() as td:
-        proc,base,h=start_case(td,{'KSC_READ_TOKEN':'R'*32,'KSC_ADMIN_TOKEN':'A'*32})
-        try:
-            assert h['authRequired'] is False,h
-            assert h['configuredCredentialSources']==[],h
-        finally:stop(proc)
+        p=failed_start(td,{'KSC_READ_TOKEN':'R'*32,'KSC_ADMIN_TOKEN':'A'*32})
+        assert p.returncode==3,p
+        assert 'KSC_API_TOKEN' in p.stderr,p.stderr
 
     # New single-token configuration.
     with tempfile.TemporaryDirectory() as td:
@@ -80,7 +89,7 @@ def main():
             c,w=request(base+'/api/settings',token,'POST',{'country':'IE'});assert c==200,w
         finally:stop(proc)
 
-    # Explicit old config names remain backward compatible.
+    # Explicit old config names remain backward compatible; both aliases are full-control.
     with tempfile.TemporaryDirectory() as td:
         read='R'*32;admin='A'*32
         proc,base,h=start_case(td,{'KSC_READ_TOKEN':read,'KSC_ADMIN_TOKEN':admin},legacy_aliases=True)
@@ -92,6 +101,6 @@ def main():
                 assert c==200 and a['role']=='admin' and a['adminAvailable'] is True,a
         finally:stop(proc)
 
-    print('v0.25.6 auth single-boundary startup integration: OK')
+    print('v0.25.7 auth fail-closed single-boundary startup integration: OK')
 
 if __name__=='__main__':main()
