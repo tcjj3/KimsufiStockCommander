@@ -2,7 +2,7 @@ import sys, tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from KimsufiStockCommander import Commander, CommandResult, durable_write_text
+from KimsufiStockCommander import Commander, CommandResult, durable_write_text, atomic_write_json
 
 
 def make_commander():
@@ -119,6 +119,33 @@ def test_autopay_requires_finite_budget_by_default():
     c.maybe_order(tid, 'gra')
     assert calls['n'] == 0
     assert c.targets[tid]['lastOrderResult'] == 'finite_budget_required'
+    td.cleanup()
+
+
+def test_restart_reconciliation_disarms_receipt_complete_target():
+    td, c, tid = make_commander()
+    target = dict(c.targets[tid])
+    target['autoOrder'] = True
+    target['desiredQty'] = 1
+    target['completedQty'] = 0
+    c.targets[tid] = target
+    atomic_write_json(c.targets_path, c.targets)
+    receipt = c.data / 'receipts' / f"{c._target_hash(tid)}-success-001.txt"
+    durable_write_text(
+        receipt,
+        'SUCCESS\n'
+        f'Time=2026-12-08T00:00:00+00:00\nTarget={tid}\n'
+        'PriceDuration=P1M\nPriceMode=default\n'
+        'BasePrice=10.00\nCurrency=EUR\nBudgetReserve=10.00\n'
+    )
+
+    # A fresh process must converge immediately to terminal quota state; it
+    # must not wait for a future stock event to disable AutoOrder.
+    restarted = Commander(c.root, demo=True)
+    rt = restarted.targets[tid]
+    assert rt['completedQty'] == 1, rt
+    assert rt['autoOrder'] is False, rt
+    assert rt['lastOrderResult'] == 'quota_reached', rt
     td.cleanup()
 
 
