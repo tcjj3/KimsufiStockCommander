@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Kimsufi Stock Commander v0.25.6-dev
+Kimsufi Stock Commander v0.25.7-dev
 Windows-first local web dashboard for TheoBrigitte/kimsufi-notifier.
 
 Design goals:
@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 import uuid
 
-APP_VERSION = "0.25.6-dev"
+APP_VERSION = "0.25.7-dev"
 CATALOG_OPTION_CACHE_SCHEMA = 2
 DEFAULT_PORT = 8765
 PYTHON_BITS = struct.calcsize("P") * 8
@@ -3869,6 +3869,53 @@ class Commander:
                 return amount, str(row.get("currency", "") or "").upper()
         return None, ""
 
+    def _project_catalog_row_checkout(
+        self, row: dict[str, Any], duration: str, mode: str, pricing_error: str
+    ) -> dict[str, Any]:
+        """Display-only fallback when public pricing/cart lookup is unavailable.
+
+        The catalog monthly price is plan-level data.  Mandatory option pricing is
+        deliberately marked incomplete, so this fallback can improve comparison UI
+        without ever satisfying unattended-order price preflight.
+        """
+        months = price_duration_months(duration)
+        try:
+            monthly = None if row.get("monthlyPrice") is None else float(row.get("monthlyPrice"))
+        except (TypeError, ValueError):
+            monthly = None
+        currency = str(row.get("currency", "") or "").upper()
+        if months is None or monthly is None or monthly < 0:
+            return {
+                "complete": False,
+                "estimateOnly": False,
+                "reason": "pricing_backend_unavailable",
+                "amount": None,
+                "currency": currency,
+                "options": [],
+                "pricingError": pricing_error,
+            }
+        amount = round(monthly * months, 8)
+        return {
+            "complete": False,
+            "estimateOnly": True,
+            "reason": "pricing_backend_unavailable_catalog_projection",
+            "amount": amount,
+            "currency": currency,
+            "baseAmount": amount,
+            "optionAmount": 0.0,
+            "monthlyEquivalent": round(monthly, 8),
+            "projectionMonths": months,
+            "projectionSource": "catalog monthly price; public pricing cart unavailable",
+            "projectionSourceDuration": "P1M",
+            "projectionSourceMode": "default",
+            "requestedDuration": duration,
+            "requestedMode": mode,
+            "optionEstimateComplete": False,
+            "incompleteOptionFamilies": ["pricing_options_unavailable"],
+            "options": [],
+            "pricingError": pricing_error,
+        }
+
     def _project_product_checkout_from_monthly(
         self, product: str, plan_code: str, data: dict[str, Any],
         duration: str, mode: str,
@@ -6907,10 +6954,9 @@ class Commander:
                 else:
                     continue
             except Exception as e:
-                estimate = {
-                    "complete": False, "reason": str(e), "amount": None,
-                    "currency": "", "options": [],
-                }
+                estimate = self._project_catalog_row_checkout(
+                    row, duration, mode, str(e)
+                )
             estimate = dict(estimate)
             estimate["duration"] = duration
             estimate["mode"] = mode
@@ -8993,8 +9039,15 @@ def main() -> int:
             if token and not validate_configured_token(env_name, token):
                 return 3
         if not any(token for _, token in configured):
-            auth_enabled = False
-            auth_mode = "disabled"
+            expected = ", ".join(
+                env_name for env_name, _ in configured if env_name
+            ) or "KSC_API_TOKEN"
+            print(
+                "API authentication is enabled, but no configured token was found in "
+                f"{expected}. Refusing to start rather than disabling authentication.",
+                file=sys.stderr,
+            )
+            return 3
         else:
             read_token = configured_read_token
             admin_token = configured_admin_token
