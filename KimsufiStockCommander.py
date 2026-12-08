@@ -968,6 +968,15 @@ class Commander:
                 )
             receipts = self._receipt_glob(tid)
             target["completedQty"] = max(int(target.get("completedQty", 0)), len(receipts))
+            desired = max(1, int(target.get("desiredQty", 1) or 1))
+            if int(target["completedQty"]) >= desired:
+                # Startup/recovery reconciliation must converge to the same
+                # terminal state as the final checkout gate. Do not leave a
+                # completed target visually or persistently armed until a future
+                # stock event happens to pass through _sync_persistent_order_state().
+                target["autoOrder"] = False
+                if not target.get("review"):
+                    target["lastOrderResult"] = "quota_reached"
             review_path = self._review_lock_path(tid)
             active_path = self._active_order_path(tid)
             if active_path.exists() and not review_path.exists():
