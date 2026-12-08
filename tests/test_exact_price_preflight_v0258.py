@@ -31,6 +31,10 @@ def test_exact_price_profile_blocks_checkout_before_cli_order():
             "inheritPrice": False,
             "priceDuration": "P1Y", "priceMode": "upfront12",
             "autoPay": True,
+            "orderMemoryIncluded": True,
+            "orderStorageIncluded": True,
+            "orderMemoryOption": "",
+            "orderStorageOption": "",
         }
         c.catalog = [{"id": tid, "planCode":"plan-v1","memory":"ram-x","storage":"disk-x"}]
         c.catalog_row_orderability = lambda row: {
