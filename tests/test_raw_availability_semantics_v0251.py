@@ -34,6 +34,14 @@ RAW = [
             for dc in ("bhs", "fra", "gra", "lon", "rbx", "sbg", "waw")
         ],
     },
+    {
+        "planCode": "24sk50-v1",
+        "memory": "ram-64g-ecc-2400",
+        "storage": "softraid-2x960nvme",
+        "datacenters": [
+            {"datacenter": "gra", "availability": "72H"},
+        ],
+    },
 ]
 
 
@@ -63,6 +71,15 @@ def main():
     assert unknown["inStockDatacenters"] == []
     assert unknown["orderableDatacenters"] == []
     assert classify_availability_config(unknown) == "unknown"
+
+    delayed = find_eco_availability_config(
+        RAW, plan_code="24sk50-v1",
+        memory="ram-64g-ecc-2400", storage="softraid-2x960nvme",
+    )
+    assert delayed is not None
+    assert delayed["inStockDatacenters"] == []
+    assert delayed["orderableDatacenters"] == ["gra"]
+    assert classify_availability_config(delayed) == "delayed"
 
     assert find_eco_availability_config(
         RAW, plan_code="27skle06-v1",
