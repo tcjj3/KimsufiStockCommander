@@ -122,6 +122,30 @@ def test_autopay_requires_finite_budget_by_default():
     td.cleanup()
 
 
+def test_restart_with_surviving_active_marker_disarms_account_level_autoorder():
+    td, c, tid = make_commander()
+    c.settings['autoOrderArmed'] = True
+    c.targets[tid]['autoOrder'] = True
+    atomic_write_json(c.settings_path, c.settings)
+    atomic_write_json(c.targets_path, c.targets)
+    durable_write_text(
+        c._active_order_path(tid),
+        'ACTIVE ORDER\nStarted=2026-12-08T00:00:00+00:00\n'
+        f'Target={tid}\nDatacenter=gra\nPrice=P1M/default\n'
+        'BudgetReserve=10.00 EUR\n'
+    )
+
+    restarted = Commander(c.root, demo=True)
+    rt = restarted.targets[tid]
+    assert restarted.settings['autoOrderArmed'] is False
+    assert rt['review'] is True
+    assert rt['autoOrder'] is False
+    assert rt['lastOrderResult'] == 'review'
+    assert restarted._review_lock_path(tid).exists()
+    assert restarted._active_order_path(tid).exists()
+    td.cleanup()
+
+
 def test_restart_reconciliation_disarms_receipt_complete_target():
     td, c, tid = make_commander()
     target = dict(c.targets[tid])
